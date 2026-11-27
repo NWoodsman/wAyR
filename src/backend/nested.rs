@@ -34,7 +34,7 @@ use smithay::{
             damage::OutputDamageTracker,
             gles::{GlesRenderer, GlesTarget, GlesTexture},
             sync::SyncPoint,
-            utils::{import_surface_tree, with_renderer_surface_state},
+            utils::{draw_render_elements, import_surface_tree, with_renderer_surface_state},
         },
     },
     desktop::{Window, space::render_output},
@@ -48,13 +48,14 @@ use smithay::{
         },
         wayland_server::Display,
     },
-    utils::{DeviceFd, Rectangle, Transform},
+    utils::{DeviceFd, Logical, Point, Rectangle, Transform},
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_dmabuf, delegate_keyboard, delegate_output, delegate_pointer,
-    delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
+    delegate_pointer_constraints, delegate_registry, delegate_relative_pointer, delegate_seat,
+    delegate_shm, delegate_xdg_shell, delegate_xdg_window,
     dmabuf::{DmabufFeedback, DmabufHandler, DmabufState as HostDmabufState},
     output::{OutputHandler, OutputState},
     reexports::{
@@ -72,8 +73,12 @@ use smithay_client_toolkit::{
                 wl_surface::WlSurface,
             },
         },
-        protocols::wp::linux_dmabuf::zv1::client::{
-            zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1,
+        protocols::wp::{
+            linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1},
+            pointer_constraints::zv1::client::{
+                zwp_confined_pointer_v1, zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
+            },
+            relative_pointer::zv1::client::zwp_relative_pointer_v1,
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -82,6 +87,8 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
         pointer::{AxisScroll, PointerEvent, PointerEventKind, PointerHandler},
+        pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState},
+        relative_pointer::{RelativeMotionEvent, RelativePointerHandler, RelativePointerState},
     },
     shell::{
         WaylandSurface,
@@ -99,8 +106,8 @@ use smithay_client_toolkit::{
 use super::Backend;
 use crate::{
     cursor::CursorRenderElement,
-    render::{PanelDraw, Panorama, SceneRenderer},
-    scene::{self, Camera, ViewMode},
+    render::{Outline, PanelDraw, Panorama, ScenePass, SceneRenderer},
+    scene::{self, Camera, InputMode, PanelGeom, ViewMode},
     state::WayrState,
 };
 
@@ -135,6 +142,11 @@ enum HostEvent {
         time: u32,
     },
     PointerAxis(AxisFrame),
+    RelativeMotion {
+        dx: f64,
+        dy: f64,
+    },
+    PointerLocked(bool),
 }
 
 /// sctk dispatch state for the host connection.
@@ -148,6 +160,10 @@ pub struct HostState {
     shm: Shm,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
+    relative_pointer_state: RelativePointerState,
+    relative_pointer: Option<zwp_relative_pointer_v1::ZwpRelativePointerV1>,
+    constraints: PointerConstraintsState,
+    locked_pointer: Option<zwp_locked_pointer_v1::ZwpLockedPointerV1>,
     /// (fourcc, modifier) pairs the host accepts.
     host_formats: Vec<(u32, u64)>,
     /// Raw keycodes currently held, released into wAyR if the host takes keyboard focus away.
@@ -197,6 +213,31 @@ impl NestedData {
         &mut self.renderer
     }
 
+    pub fn set_pointer_lock(&mut self, lock: bool) {
+        if lock {
+            if self.host.locked_pointer.is_some() {
+                return;
+            }
+            let Some(pointer) = self.host.pointer.clone() else {
+                return;
+            };
+            // Persistent: the host re-activates it when our window regains the pointer.
+            match self.host.constraints.lock_pointer(
+                self.window.wl_surface(),
+                &pointer,
+                None,
+                zwp_pointer_constraints_v1::Lifetime::Persistent,
+                &self.qh,
+            ) {
+                Ok(locked) => self.host.locked_pointer = Some(locked),
+                Err(err) => tracing::warn!(?err, "host has no pointer constraints"),
+            }
+        } else if let Some(locked) = self.host.locked_pointer.take() {
+            locked.destroy();
+        }
+        self.flush();
+    }
+
     pub fn flush(&self) {
         if let Err(err) = self.conn.flush() {
             tracing::warn!(?err, "failed to flush host connection");
@@ -230,6 +271,10 @@ pub fn init(
         shm: Shm::bind(&globals, &qh).context("host wl_shm")?,
         keyboard: None,
         pointer: None,
+        relative_pointer_state: RelativePointerState::bind(&globals, &qh),
+        relative_pointer: None,
+        constraints: PointerConstraintsState::bind(&globals, &qh),
+        locked_pointer: None,
         host_formats: Vec::new(),
         pressed_keys: HashSet::new(),
         events: Vec::new(),
@@ -546,6 +591,12 @@ fn handle_host_event(state: &mut WayrState, event: HostEvent) {
             time,
         } => state.handle_pointer_button(button, button_state, time),
         HostEvent::PointerAxis(frame) => state.handle_pointer_axis(frame),
+        HostEvent::RelativeMotion { dx, dy } => state.handle_relative_motion(dx, dy),
+        HostEvent::PointerLocked(locked) => {
+            tracing::debug!(locked, "host pointer lock");
+            state.pointer_locked = locked;
+            state.scene_dirty = true;
+        }
     }
 }
 
@@ -554,6 +605,7 @@ fn handle_host_event(state: &mut WayrState, event: HostEvent) {
 fn render(state: &mut WayrState, force_commit: bool) {
     let time = state.elapsed_ms();
     let space3d = state.view == ViewMode::Space3D;
+    state.tick(); // held movement keys -> camera motion -> scene_dirty
     {
         let Backend::Nested(data) = &mut state.backend;
         if !data.configured || (data.frame_pending && !force_commit) {
@@ -566,6 +618,11 @@ fn render(state: &mut WayrState, force_commit: bool) {
             return;
         }
     }
+    // Needs the whole state, so gather it before borrowing the backend.
+    let inputs = space3d.then(|| {
+        state.scene_dirty = false;
+        SceneInputs::gather(state)
+    });
     let Backend::Nested(data) = &mut state.backend;
 
     let slot = match data.swapchain.acquire() {
@@ -599,22 +656,24 @@ fn render(state: &mut WayrState, force_commit: bool) {
         .get_pointer()
         .map(|p| p.current_location())
         .unwrap_or_default();
-    // Space3D hides the pointer (M2 adds a reticle).
-    let cursor_elements = if space3d {
-        Vec::new()
-    } else {
-        state
-            .cursor
-            .render_elements(&mut data.renderer, pointer_pos, 1.0)
+    // 2D: cursor at the pointer. 3D: at the host pointer when it's free (unlocked or
+    // Insert); hidden behind the reticle while locked.
+    let cursor_at = match &inputs {
+        None => Some(pointer_pos),
+        Some(i) => i.cursor_at,
     };
-    let panels = if space3d {
-        state.scene_dirty = false;
-        let panels = collect_panels(&mut data.renderer, &state.panels, data.size);
-        let live: HashSet<u32> = panels.iter().map(|p| p.tex_id).collect();
-        data.scene.retain_textures(|id| live.contains(&id));
-        panels
-    } else {
-        Vec::new()
+    let cursor_elements = match cursor_at {
+        Some(pos) => state.cursor.render_elements(&mut data.renderer, pos, 1.0),
+        None => Vec::new(),
+    };
+    let panels = match &inputs {
+        Some(i) => {
+            let panels = collect_panels(&mut data.renderer, &i.geoms);
+            let live: HashSet<u32> = panels.iter().map(|p| p.tex_id).collect();
+            data.scene.retain_textures(|id| live.contains(&id));
+            panels
+        }
+        None => Vec::new(),
     };
 
     let age = if force_commit { 0 } else { slot.age() as usize };
@@ -627,7 +686,7 @@ fn render(state: &mut WayrState, force_commit: bool) {
                 return;
             }
         };
-        let damage = if space3d {
+        let damage = if let Some(inputs) = &inputs {
             match render_scene(
                 &mut data.renderer,
                 &mut target,
@@ -635,6 +694,8 @@ fn render(state: &mut WayrState, force_commit: bool) {
                 data.size,
                 &state.camera,
                 &panels,
+                inputs,
+                &cursor_elements,
             ) {
                 Ok(sync) => {
                     if let Err(err) = sync.wait() {
@@ -825,56 +886,83 @@ fn host_dmabuf_buffer(
     Some(buffer)
 }
 
-/// Import client buffers and place one panel per toplevel (M1: arc around home).
-fn collect_panels(
-    renderer: &mut GlesRenderer,
-    windows: &[Window],
-    output_size: (i32, i32),
-) -> Vec<PanelDraw> {
-    let ctx = renderer.context_id();
-    let mut textures = Vec::new();
-    for window in windows {
-        let Some(toplevel) = window.toplevel() else {
-            continue;
+/// Everything the 3D pass needs from `WayrState` (camera excluded).
+struct SceneInputs {
+    geoms: Vec<(Window, PanelGeom)>,
+    outlines: Vec<Outline>,
+    reticle: bool,
+    /// Where to draw the pointer cursor, if visible.
+    cursor_at: Option<Point<f64, Logical>>,
+}
+
+impl SceneInputs {
+    fn gather(state: &WayrState) -> Self {
+        let geoms = state.panel_geometry();
+        let navigate = state.input_mode == InputMode::Navigate;
+        let locked = navigate && state.pointer_locked;
+
+        let mut outlines = Vec::new();
+        let outline = |window: &Window, color| {
+            geoms
+                .iter()
+                .find(|(w, _)| w == window)
+                .map(|(_, g)| Outline {
+                    corners: g.corners(),
+                    color,
+                    width_px: scene::BORDER_WIDTH_PX,
+                })
         };
-        let surface = toplevel.wl_surface();
-        if let Err(err) = import_surface_tree(renderer, surface) {
-            tracing::warn!(?err, "failed to import client buffer");
-            continue;
+        if let Some(focused) = &state.focused {
+            let color = if navigate {
+                scene::BORDER_FOCUS
+            } else {
+                scene::BORDER_INSERT
+            };
+            outlines.extend(outline(focused, color));
         }
-        let tex = with_renderer_surface_state(surface, |s| {
-            Some((
-                s.texture::<GlesTexture>(ctx.clone())?.clone(),
-                s.surface_size()?,
-            ))
-        })
-        .flatten();
-        textures.extend(tex);
+        if locked
+            && let Some(aimed) = state.aimed_panel(&geoms)
+            && Some(&aimed) != state.focused.as_ref()
+        {
+            outlines.extend(outline(&aimed, scene::BORDER_AIM));
+        }
+
+        tracing::trace!(
+            panels = geoms.len(),
+            outlines = outlines.len(),
+            focused = state.focused.is_some(),
+            "scene inputs"
+        );
+        Self {
+            geoms,
+            outlines,
+            reticle: locked,
+            cursor_at: (!locked).then_some(state.screen_pointer),
+        }
     }
+}
 
-    // Panels are the usable output size in pixels; that height maps to PANEL_HEIGHT_M.
-    let ppm = output_size.1.max(1) as f32 / scene::PANEL_HEIGHT_M;
-    let sizes: Vec<(f32, f32)> = textures
+/// Import client buffers and pair them with their panel placement.
+fn collect_panels(renderer: &mut GlesRenderer, geoms: &[(Window, PanelGeom)]) -> Vec<PanelDraw> {
+    let ctx = renderer.context_id();
+    geoms
         .iter()
-        .map(|(_, size)| (size.w as f32 / ppm, size.h as f32 / ppm))
-        .collect();
-    let widths: Vec<f32> = sizes.iter().map(|s| s.0).collect();
-    let poses = scene::arc_layout(
-        &widths,
-        Camera::home().position,
-        scene::ARC_RADIUS_M,
-        scene::ARC_GAP_M,
-    );
-
-    textures
-        .iter()
-        .zip(poses)
-        .zip(sizes)
-        .map(|(((tex, _), pose), size)| PanelDraw {
-            tex_id: tex.tex_id(),
-            y_inverted: tex.is_y_inverted(),
-            opaque: tex.format().is_some_and(|f| !has_alpha(f)),
-            model: pose.model(size),
+        .filter_map(|(window, geom)| {
+            let surface = window.toplevel()?.wl_surface().clone();
+            if let Err(err) = import_surface_tree(renderer, &surface) {
+                tracing::warn!(?err, "failed to import client buffer");
+                return None;
+            }
+            let tex = with_renderer_surface_state(&surface, |s| {
+                s.texture::<GlesTexture>(ctx.clone()).cloned()
+            })
+            .flatten()?;
+            Some(PanelDraw {
+                tex_id: tex.tex_id(),
+                y_inverted: tex.is_y_inverted(),
+                opaque: tex.format().is_some_and(|f| !has_alpha(f)),
+                model: geom.model(),
+            })
         })
         .collect()
 }
@@ -896,6 +984,7 @@ fn has_alpha(format: Fourcc) -> bool {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_scene(
     renderer: &mut GlesRenderer,
     target: &mut GlesTarget<'_>,
@@ -903,18 +992,25 @@ fn render_scene(
     size: (i32, i32),
     camera: &Camera,
     panels: &[PanelDraw],
+    inputs: &SceneInputs,
+    cursor: &[CursorRenderElement<GlesRenderer>],
 ) -> Result<SyncPoint> {
     let mut frame = renderer.render(target, size.into(), Transform::Normal)?;
     let aspect = size.0 as f32 / size.1.max(1) as f32;
     frame.with_context(|_| {
-        scene.render(
+        scene.render(&ScenePass {
             size,
-            camera.view(),
-            camera.view_rotation(),
-            camera.projection(aspect),
+            view: camera.view(),
+            view_rotation: camera.view_rotation(),
+            projection: camera.projection(aspect),
             panels,
-        )
+            outlines: &inputs.outlines,
+            reticle: inputs.reticle,
+        })
     })??;
+    // The 2D cursor goes on top of the 3D frame.
+    let full = Rectangle::from_size(size.into());
+    draw_render_elements(&mut frame, 1.0, cursor, &[full])?;
     Ok(frame.finish()?)
 }
 
@@ -1040,7 +1136,13 @@ impl SeatHandler for HostState {
             }
             Capability::Pointer if self.pointer.is_none() => {
                 match self.seat_state.get_pointer(qh, &seat) {
-                    Ok(p) => self.pointer = Some(p),
+                    Ok(p) => {
+                        match self.relative_pointer_state.get_relative_pointer(&p, qh) {
+                            Ok(rp) => self.relative_pointer = Some(rp),
+                            Err(err) => tracing::warn!(?err, "host has no relative pointer"),
+                        }
+                        self.pointer = Some(p);
+                    }
                     Err(err) => tracing::warn!(?err, "host pointer unavailable"),
                 }
             }
@@ -1061,6 +1163,12 @@ impl SeatHandler for HostState {
                 }
             }
             Capability::Pointer => {
+                if let Some(rp) = self.relative_pointer.take() {
+                    rp.destroy();
+                }
+                if let Some(locked) = self.locked_pointer.take() {
+                    locked.destroy();
+                }
                 if let Some(p) = self.pointer.take() {
                     p.release();
                 }
@@ -1264,6 +1372,64 @@ impl DmabufHandler for HostState {
     }
 }
 
+impl RelativePointerHandler for HostState {
+    fn relative_pointer_motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &zwp_relative_pointer_v1::ZwpRelativePointerV1,
+        _: &WlPointer,
+        event: RelativeMotionEvent,
+    ) {
+        // Unaccelerated: mouselook should map hand motion 1:1.
+        self.events.push(HostEvent::RelativeMotion {
+            dx: event.delta_unaccel.0,
+            dy: event.delta_unaccel.1,
+        });
+    }
+}
+
+impl PointerConstraintsHandler for HostState {
+    fn confined(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+        _: &WlSurface,
+        _: &WlPointer,
+    ) {
+    }
+    fn unconfined(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+        _: &WlSurface,
+        _: &WlPointer,
+    ) {
+    }
+    fn locked(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        _: &WlSurface,
+        _: &WlPointer,
+    ) {
+        self.events.push(HostEvent::PointerLocked(true));
+    }
+    fn unlocked(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        _: &WlSurface,
+        _: &WlPointer,
+    ) {
+        self.events.push(HostEvent::PointerLocked(false));
+    }
+}
+
 impl ShmHandler for HostState {
     fn shm_state(&mut self) -> &mut Shm {
         &mut self.shm
@@ -1286,4 +1452,6 @@ delegate_xdg_shell!(HostState);
 delegate_xdg_window!(HostState);
 delegate_dmabuf!(HostState);
 delegate_shm!(HostState);
+delegate_relative_pointer!(HostState);
+delegate_pointer_constraints!(HostState);
 delegate_registry!(HostState);

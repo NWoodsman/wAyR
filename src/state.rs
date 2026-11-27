@@ -1,6 +1,7 @@
-use std::{ffi::OsString, sync::Arc, time::Instant};
+use std::{collections::HashSet, ffi::OsString, sync::Arc, time::Instant};
 
 use smithay::{
+    backend::renderer::utils::with_renderer_surface_state,
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState},
     reexports::{
@@ -27,7 +28,7 @@ use smithay::{
 use crate::{
     backend::Backend,
     cursor::Cursor,
-    scene::{Camera, ViewMode},
+    scene::{self, Camera, InputMode, PanelGeom, ViewMode},
 };
 
 pub struct WayrState {
@@ -49,6 +50,24 @@ pub struct WayrState {
     pub panels: Vec<Window>,
     /// Something visible changed since the last presented 3D frame.
     pub scene_dirty: bool,
+    pub input_mode: InputMode,
+    /// The panel with the orange (blue in Insert) border; owns keyboard focus.
+    pub focused: Option<Window>,
+    /// Navigate wants the host pointer locked (cleared by Escape, set by a click).
+    pub pointer_lock_wanted: bool,
+    /// Host confirmed the lock is active.
+    pub pointer_locked: bool,
+    /// Host pointer position in output coordinates (top-left origin).
+    pub screen_pointer: Point<f64, Logical>,
+    /// Movement keys held in Navigate (evdev codes).
+    pub held_keys: HashSet<u32>,
+    /// Keys whose press reached a client; only their releases are forwarded.
+    pub forwarded_keys: HashSet<u32>,
+    pub last_tick: Instant,
+    /// Insert: the host pointer currently projects onto the focused panel.
+    pub insert_pointer_on_panel: bool,
+    /// Insert: time of the last left click off the focused panel (double-click exits).
+    pub last_empty_click: Option<Instant>,
 
     // Protocol state
     pub compositor_state: CompositorState,
@@ -102,6 +121,16 @@ impl WayrState {
             camera: Camera::home(),
             panels: Vec::new(),
             scene_dirty: true,
+            input_mode: InputMode::Navigate,
+            focused: None,
+            pointer_lock_wanted: false,
+            pointer_locked: false,
+            screen_pointer: (0.0, 0.0).into(),
+            held_keys: HashSet::new(),
+            forwarded_keys: HashSet::new(),
+            last_tick: Instant::now(),
+            insert_pointer_on_panel: false,
+            last_empty_click: None,
             compositor_state,
             xdg_shell_state,
             shm_state,
@@ -128,6 +157,58 @@ impl WayrState {
                     .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
                     .map(|(s, p)| (s, (p + location).to_f64()))
             })
+    }
+
+    /// World placement of every mapped panel, in `self.panels` order.
+    /// M1/M2: an arc around home; per-rostrum layouts replace this in M3/M4.
+    pub fn panel_geometry(&self) -> Vec<(Window, PanelGeom)> {
+        let Some(output) = self.usable_area() else {
+            return Vec::new();
+        };
+        let ppm = output.size.h.max(1) as f32 / scene::PANEL_HEIGHT_M;
+        let sized: Vec<(Window, (i32, i32))> = self
+            .panels
+            .iter()
+            .filter_map(|w| {
+                let surface = w.toplevel()?.wl_surface().clone();
+                let size = with_renderer_surface_state(&surface, |s| s.surface_size()).flatten()?;
+                Some((w.clone(), (size.w, size.h)))
+            })
+            .collect();
+        let widths: Vec<f32> = sized.iter().map(|(_, s)| s.0 as f32 / ppm).collect();
+        let poses = scene::arc_layout(
+            &widths,
+            Camera::home().position,
+            scene::ARC_RADIUS_M,
+            scene::ARC_GAP_M,
+        );
+        sized
+            .into_iter()
+            .zip(poses)
+            .map(|((w, px), pose)| {
+                (
+                    w,
+                    PanelGeom {
+                        pose,
+                        size_m: (px.0 as f32 / ppm, px.1 as f32 / ppm),
+                        size_px: px,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn aspect(&self) -> f32 {
+        self.usable_area()
+            .map(|r| r.size.w as f32 / r.size.h.max(1) as f32)
+            .unwrap_or(16.0 / 9.0)
+    }
+
+    /// The panel under the center reticle.
+    pub fn aimed_panel(&self, geoms: &[(Window, PanelGeom)]) -> Option<Window> {
+        let ray = self.camera.ray_through(glam::Vec2::ZERO, self.aspect());
+        let only: Vec<PanelGeom> = geoms.iter().map(|(_, g)| *g).collect();
+        scene::raycast(&only, &ray).map(|i| geoms[i].0.clone())
     }
 
     pub fn elapsed_ms(&self) -> u32 {

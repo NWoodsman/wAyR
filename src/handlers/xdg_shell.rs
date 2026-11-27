@@ -45,13 +45,20 @@ impl XdgShellHandler for WayrState {
         self.panels
             .retain(|w| w.toplevel().is_some_and(|t| t != &surface));
         self.scene_dirty = true;
-        let next = self
-            .space
-            .elements()
-            .rev()
-            .find(|w| w.toplevel().is_some_and(|t| t != &surface))
-            .cloned();
-        self.focus_window(next.as_ref());
+        let was_focused = self
+            .focused
+            .as_ref()
+            .and_then(|w| w.toplevel())
+            .is_some_and(|t| t == &surface);
+        if was_focused {
+            let next = self
+                .space
+                .elements()
+                .rev()
+                .find(|w| w.toplevel().is_some_and(|t| t != &surface))
+                .cloned();
+            self.focus_window(next.as_ref());
+        }
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -105,8 +112,14 @@ impl WayrState {
     }
 
     /// Raise a window, give it keyboard focus, and mark it activated (others deactivated).
+    /// In 3D this is the panel with the orange border.
     pub fn focus_window(&mut self, window: Option<&Window>) {
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        self.focused = window.cloned();
+        self.scene_dirty = true;
+        if window.is_none() && self.input_mode == crate::scene::InputMode::Insert {
+            self.set_input_mode(crate::scene::InputMode::Navigate);
+        }
         if let Some(window) = window {
             self.space.raise_element(window, true);
         }

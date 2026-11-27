@@ -1,5 +1,22 @@
 //! GLSL ES 3.00 shaders for the scene pass.
 
+/// Overlay geometry already in NDC (outlines, reticle).
+pub const OVERLAY_VS: &str = r#"#version 300 es
+layout(location = 0) in vec3 a_pos;
+void main() {
+    gl_Position = vec4(a_pos, 1.0);
+}
+"#;
+
+pub const OVERLAY_FS: &str = r#"#version 300 es
+precision mediump float;
+uniform vec4 u_color;
+out vec4 o_color;
+void main() {
+    o_color = u_color;
+}
+"#;
+
 /// Full-screen triangle; passes NDC to the fragment stage.
 pub const SKY_VS: &str = r#"#version 300 es
 out vec2 v_ndc;

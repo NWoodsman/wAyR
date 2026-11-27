@@ -1,11 +1,23 @@
-//! Input routing. M0: plain 2D desktop input (this becomes the Desktop2D path).
-//! The Space3D path (WASD + mouselook, aim, click-to-2D) is added in M2.
+//! Input routing.
 //!
-//! Backends translate their native events into these calls: the nested host backend
-//! today, a libinput adapter in M8.
+//! - Desktop2D: plain desktop input to the window under the pointer.
+//! - Space3D / Navigate: WASD/QE move, mouse looks (host pointer locked), left click
+//!   focuses the aimed panel, `I` enters Insert, `Escape` releases the pointer lock.
+//!   Clients receive nothing.
+//! - Space3D / Insert: keyboard goes to the focused panel; the host pointer is free and is
+//!   projected onto the focused panel. `Alt+I`, or a double click off the focused panel,
+//!   returns to Navigate.
+//!
+//! Key releases reach a client only if the matching press did, so switching modes never
+//! leaves a key stuck down in a client.
+//!
+//! Backends translate their native events into these calls (nested host backend today,
+//! libinput in M8).
 
+use glam::{Vec2, Vec3};
 use smithay::{
     backend::input::{ButtonState, KeyState},
+    desktop::WindowSurfaceType,
     input::{
         keyboard::{FilterResult, Keycode},
         pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent},
@@ -13,7 +25,37 @@ use smithay::{
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
-use crate::{scene::ViewMode, state::WayrState};
+use crate::{
+    scene::{InputMode, MOVE_SPEED, ViewMode},
+    state::WayrState,
+};
+
+/// evdev key codes (layout-independent: WASD is a position on the keyboard).
+mod key {
+    pub const ESC: u32 = 1;
+    pub const Q: u32 = 16;
+    pub const W: u32 = 17;
+    pub const E: u32 = 18;
+    pub const I: u32 = 23;
+    pub const A: u32 = 30;
+    pub const S: u32 = 31;
+    pub const D: u32 = 32;
+    pub const LEFT_SHIFT: u32 = 42;
+    pub const RIGHT_SHIFT: u32 = 54;
+    pub const MOVEMENT: [u32; 8] = [W, A, S, D, Q, E, LEFT_SHIFT, RIGHT_SHIFT];
+}
+
+const BTN_LEFT: u32 = 0x110;
+/// Max interval between the two clicks of a double click.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+
+enum KeyAction {
+    Forward,
+    Intercept,
+    EnterInsert,
+    LeaveInsert,
+    ReleaseLock,
+}
 
 impl WayrState {
     pub fn handle_key(&mut self, keycode: Keycode, key_state: KeyState, time: u32) {
@@ -21,24 +63,171 @@ impl WayrState {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        let code = keycode.raw() - 8; // xkb -> evdev
+        let pressed = key_state == KeyState::Pressed;
+
+        let mut action = KeyAction::Intercept;
         keyboard.input::<(), _>(
             self,
             keycode,
             key_state,
             serial,
             time,
-            |_state, _modifiers, _keysym| {
-                // Compositor hotkeys (rostrums, 2D toggle, layouts) hook in here.
-                FilterResult::Forward
+            |state, modifiers, _keysym| {
+                action = state.classify_key(code, pressed, modifiers.alt);
+                match action {
+                    KeyAction::Forward => FilterResult::Forward,
+                    _ => FilterResult::Intercept(()),
+                }
             },
         );
+
+        match action {
+            KeyAction::EnterInsert => self.set_input_mode(InputMode::Insert),
+            KeyAction::LeaveInsert => self.set_input_mode(InputMode::Navigate),
+            KeyAction::ReleaseLock => {
+                self.pointer_lock_wanted = false;
+                self.set_pointer_lock(false);
+                self.scene_dirty = true;
+            }
+            KeyAction::Forward | KeyAction::Intercept => {}
+        }
     }
 
-    /// Absolute pointer position in global logical coordinates.
-    pub fn handle_pointer_motion(&mut self, pos: Point<f64, Logical>, time: u32) {
-        if self.view == ViewMode::Space3D {
-            return; // M2: mouselook + aim instead.
+    fn classify_key(&mut self, code: u32, pressed: bool, alt: bool) -> KeyAction {
+        if !pressed {
+            self.held_keys.remove(&code);
+            return if self.forwarded_keys.remove(&code) {
+                KeyAction::Forward
+            } else {
+                KeyAction::Intercept
+            };
         }
+
+        let action = match (self.view, self.input_mode) {
+            (ViewMode::Desktop2D, _) => KeyAction::Forward,
+            (ViewMode::Space3D, InputMode::Insert) => {
+                if code == key::I && alt {
+                    KeyAction::LeaveInsert
+                } else {
+                    KeyAction::Forward
+                }
+            }
+            (ViewMode::Space3D, InputMode::Navigate) => match code {
+                key::I if self.focused.is_some() => KeyAction::EnterInsert,
+                key::ESC => KeyAction::ReleaseLock,
+                c if key::MOVEMENT.contains(&c) => {
+                    self.held_keys.insert(c);
+                    KeyAction::Intercept
+                }
+                _ => KeyAction::Intercept,
+            },
+        };
+        if matches!(action, KeyAction::Forward) {
+            self.forwarded_keys.insert(code);
+        }
+        action
+    }
+
+    /// Ask the backend to lock (or free) the host pointer. Lock is confirmed asynchronously
+    /// (`pointer_locked`); unlocking takes effect immediately.
+    pub fn set_pointer_lock(&mut self, lock: bool) {
+        self.backend.set_pointer_lock(lock);
+        if !lock {
+            self.pointer_locked = false;
+        }
+    }
+
+    pub fn set_input_mode(&mut self, mode: InputMode) {
+        if self.input_mode == mode {
+            return;
+        }
+        tracing::info!(?mode, "input mode");
+        self.input_mode = mode;
+        self.held_keys.clear();
+        self.scene_dirty = true;
+        self.last_empty_click = None;
+        match mode {
+            InputMode::Insert => {
+                // Free the host pointer; it now points at the focused panel.
+                self.set_pointer_lock(false);
+            }
+            InputMode::Navigate => {
+                self.pointer_lock_wanted = true;
+                self.set_pointer_lock(true);
+                // Clients lose the pointer while navigating.
+                if let Some(pointer) = self.seat.get_pointer() {
+                    let serial = SERIAL_COUNTER.next_serial();
+                    let location = pointer.current_location();
+                    pointer.motion(
+                        self,
+                        None,
+                        &MotionEvent {
+                            location,
+                            serial,
+                            time: self.elapsed_ms(),
+                        },
+                    );
+                    pointer.frame(self);
+                }
+            }
+        }
+    }
+
+    /// Apply held movement keys. Returns true if the camera moved.
+    pub fn tick(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        let dt = (now - self.last_tick).as_secs_f32().min(0.1);
+        self.last_tick = now;
+        if self.view != ViewMode::Space3D || self.input_mode != InputMode::Navigate {
+            return false;
+        }
+        let held = |k| self.held_keys.contains(&k);
+        let axis = |pos, neg| (held(pos) as i32 - held(neg) as i32) as f32;
+        let local = Vec3::new(
+            axis(key::D, key::A),
+            axis(key::E, key::Q),
+            axis(key::W, key::S),
+        );
+        if local == Vec3::ZERO {
+            return false;
+        }
+        let fast = held(key::LEFT_SHIFT) || held(key::RIGHT_SHIFT);
+        let speed = MOVE_SPEED * if fast { 3.0 } else { 1.0 };
+        self.camera.walk(local, speed * dt);
+        self.scene_dirty = true;
+        true
+    }
+
+    /// Relative pointer motion (host pointer locked).
+    pub fn handle_relative_motion(&mut self, dx: f64, dy: f64) {
+        if self.view == ViewMode::Space3D
+            && self.input_mode == InputMode::Navigate
+            && self.pointer_locked
+        {
+            self.camera.look(dx as f32, dy as f32);
+            self.scene_dirty = true;
+        }
+    }
+
+    /// Absolute host pointer position, in output coordinates.
+    pub fn handle_pointer_motion(&mut self, pos: Point<f64, Logical>, time: u32) {
+        self.screen_pointer = pos;
+        match (self.view, self.input_mode) {
+            (ViewMode::Desktop2D, _) => self.pointer_motion_2d(pos, time),
+            (ViewMode::Space3D, InputMode::Insert) => {
+                self.pointer_motion_insert(pos, time);
+                self.scene_dirty = true; // our cursor moved
+            }
+            (ViewMode::Space3D, InputMode::Navigate) => {
+                if !self.pointer_locked {
+                    self.scene_dirty = true; // our cursor moved
+                }
+            }
+        }
+    }
+
+    fn pointer_motion_2d(&mut self, pos: Point<f64, Logical>, time: u32) {
         let serial = SERIAL_COUNTER.next_serial();
         let under = self.surface_under(pos);
         if under.is_none() {
@@ -60,23 +249,112 @@ impl WayrState {
         pointer.frame(self);
     }
 
-    pub fn handle_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
-        if self.view == ViewMode::Space3D {
-            return; // M2: click on the aimed panel enters 2D (M5).
+    /// Project the screen point onto the focused panel and move the client pointer there.
+    fn pointer_motion_insert(&mut self, screen: Point<f64, Logical>, time: u32) {
+        let Some(focused) = self.focused.clone() else {
+            return;
+        };
+        let Some(area) = self.usable_area() else {
+            return;
+        };
+        let ndc = Vec2::new(
+            (screen.x / area.size.w as f64 * 2.0 - 1.0) as f32,
+            (1.0 - screen.y / area.size.h as f64 * 2.0) as f32,
+        );
+        let ray = self.camera.ray_through(ndc, self.aspect());
+        let geoms = self.panel_geometry();
+        let hit = geoms
+            .iter()
+            .find(|(w, _)| *w == focused)
+            .and_then(|(_, g)| g.hit(&ray).map(|(_, uv)| g.surface_point(uv)));
+
+        self.insert_pointer_on_panel = hit.is_some();
+        // Windows are mapped at (0, 0), so surface-local == global for the root surface.
+        let (location, under) = match hit {
+            Some((x, y)) => {
+                let p: Point<f64, Logical> = (x, y).into();
+                let under = focused
+                    .surface_under(p, WindowSurfaceType::ALL)
+                    .map(|(s, offset)| (s, offset.to_f64()));
+                (p, under)
+            }
+            None => (Point::from((-1.0, -1.0)), None),
+        };
+        if under.is_none() {
+            self.cursor.status = CursorImageStatus::default_named();
         }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
 
-        if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
-            let pos = pointer.current_location();
-            let window = self.space.element_under(pos).map(|(w, _)| w.clone());
-            if let Some(window) = window {
-                self.focus_window(Some(&window));
+    pub fn handle_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+        match (self.view, self.input_mode) {
+            (ViewMode::Space3D, InputMode::Navigate) => {
+                if button != BTN_LEFT || button_state != ButtonState::Pressed {
+                    return;
+                }
+                if !self.pointer_locked {
+                    // First click (re)captures the pointer.
+                    self.pointer_lock_wanted = true;
+                    self.set_pointer_lock(true);
+                } else {
+                    let geoms = self.panel_geometry();
+                    if let Some(window) = self.aimed_panel(&geoms) {
+                        self.focus_window(Some(&window));
+                    }
+                }
+                self.scene_dirty = true;
+            }
+            (ViewMode::Space3D, InputMode::Insert) => {
+                if self.insert_pointer_on_panel {
+                    self.last_empty_click = None;
+                    self.forward_button(button, button_state, time);
+                } else if button == BTN_LEFT && button_state == ButtonState::Pressed {
+                    // Off the panel: swallow; a double click leaves Insert.
+                    let now = std::time::Instant::now();
+                    match self.last_empty_click {
+                        Some(prev) if now - prev <= DOUBLE_CLICK => {
+                            self.last_empty_click = None;
+                            self.set_input_mode(InputMode::Navigate);
+                        }
+                        _ => self.last_empty_click = Some(now),
+                    }
+                }
+                self.scene_dirty = true;
+            }
+            (ViewMode::Desktop2D, _) => {
+                if button_state == ButtonState::Pressed
+                    && let Some(pointer) = self.seat.get_pointer()
+                    && !pointer.is_grabbed()
+                {
+                    let pos = pointer.current_location();
+                    let window = self.space.element_under(pos).map(|(w, _)| w.clone());
+                    if let Some(window) = window {
+                        self.focus_window(Some(&window));
+                    }
+                }
+                self.forward_button(button, button_state, time);
             }
         }
+    }
 
+    fn forward_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let serial = SERIAL_COUNTER.next_serial();
         pointer.button(
             self,
             &ButtonEvent {
@@ -90,7 +368,7 @@ impl WayrState {
     }
 
     pub fn handle_pointer_axis(&mut self, frame: AxisFrame) {
-        if self.view == ViewMode::Space3D {
+        if self.view == ViewMode::Space3D && self.input_mode == InputMode::Navigate {
             return;
         }
         let Some(pointer) = self.seat.get_pointer() else {

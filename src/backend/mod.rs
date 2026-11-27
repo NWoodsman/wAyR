@@ -16,6 +16,13 @@ impl Backend {
         }
     }
 
+    /// Lock the host pointer for mouselook (relative motion), or release it.
+    pub fn set_pointer_lock(&mut self, lock: bool) {
+        match self {
+            Backend::Nested(data) => data.set_pointer_lock(lock),
+        }
+    }
+
     /// Flush outgoing requests to the host/display (called once per event-loop iteration).
     pub fn flush(&self) {
         match self {

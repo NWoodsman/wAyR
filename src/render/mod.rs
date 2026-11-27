@@ -10,7 +10,7 @@ mod shaders;
 use std::{collections::HashMap, num::NonZeroU32};
 
 use anyhow::{Context as _, Result, anyhow};
-use glam::Mat4;
+use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, Vec4Swizzles};
 use glow::HasContext;
 
 pub use panorama::Panorama;
@@ -29,7 +29,30 @@ pub struct PanelDraw {
     pub model: Mat4,
 }
 
+/// Inputs for one scene frame.
+#[derive(Clone, Copy)]
+pub struct ScenePass<'a> {
+    pub size: (i32, i32),
+    pub view: Mat4,
+    /// `view` without translation (environment at infinity).
+    pub view_rotation: Mat4,
+    pub projection: Mat4,
+    pub panels: &'a [PanelDraw],
+    pub outlines: &'a [Outline],
+    /// Draw the center crosshair.
+    pub reticle: bool,
+}
+
+/// A constant-pixel-width border around a world-space quad.
+pub struct Outline {
+    /// Top-left, top-right, bottom-right, bottom-left.
+    pub corners: [Vec3; 4],
+    pub color: [f32; 4],
+    pub width_px: f32,
+}
+
 struct Programs {
+    overlay: glow::Program,
     sky: glow::Program,
     panel: glow::Program,
     panel_external: Option<glow::Program>,
@@ -50,6 +73,9 @@ pub struct SceneRenderer {
     _quad_vbo: glow::Buffer,
     /// Attribute-less VAO for the full-screen triangle.
     empty_vao: glow::VertexArray,
+    /// Streamed NDC triangles for outlines and the reticle.
+    overlay_vao: glow::VertexArray,
+    overlay_vbo: glow::Buffer,
     panorama: glow::Texture,
     target: Option<Target>,
     /// tex_id -> sampled as GL_TEXTURE_EXTERNAL_OES (Smithay doesn't expose this).
@@ -69,6 +95,8 @@ impl SceneRenderer {
             tracing::info!(%version, "scene renderer GL");
 
             let sky = link(&gl, shaders::SKY_VS, shaders::SKY_FS).context("sky shader")?;
+            let overlay =
+                link(&gl, shaders::OVERLAY_VS, shaders::OVERLAY_FS).context("overlay shader")?;
             let panel =
                 link(&gl, shaders::PANEL_VS, &shaders::panel_fs(false)).context("panel shader")?;
             let panel_external = if gl
@@ -97,12 +125,21 @@ impl SceneRenderer {
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
             let empty_vao = gl.create_vertex_array().map_err(|e| anyhow!(e))?;
+            let overlay_vao = gl.create_vertex_array().map_err(|e| anyhow!(e))?;
+            let overlay_vbo = gl.create_buffer().map_err(|e| anyhow!(e))?;
+            gl.bind_vertex_array(Some(overlay_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(overlay_vbo));
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 12, 0);
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
 
             let panorama_tex = upload_panorama(&gl, panorama)?;
 
             Ok(Self {
                 gl,
                 programs: Programs {
+                    overlay,
                     sky,
                     panel,
                     panel_external,
@@ -110,6 +147,8 @@ impl SceneRenderer {
                 quad_vao,
                 _quad_vbo: quad_vbo,
                 empty_vao,
+                overlay_vao,
+                overlay_vbo,
                 panorama: panorama_tex,
                 target: None,
                 external: HashMap::new(),
@@ -119,30 +158,25 @@ impl SceneRenderer {
 
     /// Render the scene and blit it into the currently bound draw framebuffer
     /// (Smithay's target). Call inside `GlesFrame::with_context`.
-    pub fn render(
-        &mut self,
-        size: (i32, i32),
-        view: Mat4,
-        view_rotation: Mat4,
-        projection: Mat4,
-        panels: &[PanelDraw],
-    ) -> Result<()> {
+    pub fn render(&mut self, pass: &ScenePass<'_>) -> Result<()> {
         unsafe {
             let saved = SavedState::capture(&self.gl);
-            let result = self.render_inner(size, view, view_rotation, projection, panels);
+            let result = self.render_inner(pass);
             saved.restore(&self.gl);
             result
         }
     }
 
-    unsafe fn render_inner(
-        &mut self,
-        size: (i32, i32),
-        view: Mat4,
-        view_rotation: Mat4,
-        projection: Mat4,
-        panels: &[PanelDraw],
-    ) -> Result<()> {
+    unsafe fn render_inner(&mut self, pass: &ScenePass<'_>) -> Result<()> {
+        let ScenePass {
+            size,
+            view,
+            view_rotation,
+            projection,
+            panels,
+            outlines,
+            reticle,
+        } = *pass;
         let smithay_fbo = unsafe {
             self.gl
                 .get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING)
@@ -232,6 +266,26 @@ impl SceneRenderer {
             }
         }
 
+        // Borders: depth-tested against panels (nearer panels hide them), no depth writes.
+        let size_f = Vec2::new(size.0 as f32, size.1 as f32);
+        unsafe {
+            self.gl.depth_func(glow::LEQUAL);
+            self.gl.depth_mask(false);
+        }
+        for outline in outlines {
+            if let Some(tris) = outline_triangles(outline, projection * view, size_f) {
+                unsafe { self.draw_overlay(&tris, outline.color) };
+            }
+        }
+        if reticle {
+            unsafe { self.gl.disable(glow::DEPTH_TEST) };
+            let (dark, light) = reticle_triangles(size_f);
+            unsafe {
+                self.draw_overlay(&dark, [0.0, 0.0, 0.0, 0.6]);
+                self.draw_overlay(&light, [1.0, 1.0, 1.0, 0.9]);
+            }
+        }
+
         // Into Smithay's target. GL's origin is bottom-left; Smithay's offscreen targets
         // store the top row first, so flip vertically.
         let gl = &self.gl;
@@ -256,6 +310,27 @@ impl SceneRenderer {
             }
         }
         Ok(())
+    }
+
+    /// Draw NDC triangles in a flat, non-premultiplied color.
+    unsafe fn draw_overlay(&self, tris: &[[f32; 3]], color: [f32; 4]) {
+        if tris.is_empty() {
+            return;
+        }
+        let gl = &self.gl;
+        let flat: Vec<f32> = tris.iter().flatten().copied().collect();
+        let [r, g, b, a] = color;
+        unsafe {
+            gl.use_program(Some(self.programs.overlay));
+            let loc = gl.get_uniform_location(self.programs.overlay, "u_color");
+            // Premultiplied blend is active.
+            gl.uniform_4_f32(loc.as_ref(), r * a, g * a, b * a, a);
+            gl.bind_vertex_array(Some(self.overlay_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.overlay_vbo));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck_f32(&flat), glow::STREAM_DRAW);
+            gl.draw_arrays(glow::TRIANGLES, 0, tris.len() as i32);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        }
     }
 
     fn ensure_target(&mut self, size: (i32, i32)) -> Result<glow::Framebuffer> {
@@ -337,6 +412,59 @@ impl SceneRenderer {
     pub fn retain_textures(&mut self, live: impl Fn(u32) -> bool) {
         self.external.retain(|id, _| live(*id));
     }
+}
+
+/// Screen-space quads along each projected edge, `width_px` wide, as NDC triangles.
+/// Skips outlines with a corner behind the camera (no near-plane clipping yet).
+fn outline_triangles(outline: &Outline, view_proj: Mat4, size: Vec2) -> Option<Vec<[f32; 3]>> {
+    let half_size = size * 0.5;
+    let mut pts = [(Vec2::ZERO, 0.0f32); 4];
+    for (i, c) in outline.corners.iter().enumerate() {
+        let clip = view_proj * c.extend(1.0);
+        if clip.w <= 1e-4 {
+            return None;
+        }
+        let ndc = clip.xyz() / clip.w;
+        pts[i] = (ndc.xy() * half_size, ndc.z);
+    }
+    let h = outline.width_px / 2.0;
+    // Pull borders slightly toward the camera so they win against their own panel.
+    let bias = 2e-5;
+    let mut tris = Vec::with_capacity(24);
+    for i in 0..4 {
+        let (a, za) = pts[i];
+        let (b, zb) = pts[(i + 1) % 4];
+        let d = (b - a).normalize_or_zero();
+        let n = Vec2::new(-d.y, d.x);
+        // Extend along the edge so corners close.
+        let (a, b) = (a - d * h, b + d * h);
+        let v = |p: Vec2, z: f32| {
+            let q = p / half_size;
+            [q.x, q.y, z - bias]
+        };
+        let quad = [
+            v(a - n * h, za),
+            v(b - n * h, zb),
+            v(b + n * h, zb),
+            v(a + n * h, za),
+        ];
+        tris.extend_from_slice(&[quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]);
+    }
+    Some(tris)
+}
+
+/// A small crosshair at the center: dark backing and light foreground.
+fn reticle_triangles(size: Vec2) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    let rect = |w: f32, h: f32| {
+        let (x, y) = (w / size.x, h / size.y); // half extents in NDC
+        let c = [[-x, -y, -1.0], [x, -y, -1.0], [x, y, -1.0], [-x, y, -1.0]];
+        [c[0], c[1], c[2], c[0], c[2], c[3]]
+    };
+    let mut dark = rect(16.0, 4.0).to_vec();
+    dark.extend(rect(4.0, 16.0));
+    let mut light = rect(14.0, 2.0).to_vec();
+    light.extend(rect(2.0, 14.0));
+    (dark, light)
 }
 
 /// GL state Smithay relies on, saved around our pass.

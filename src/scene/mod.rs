@@ -2,7 +2,7 @@
 //!
 //! World: right-handed, Y up, -Z forward, meters (docs/PLAN.md §1).
 
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 
 /// Which state the compositor is in (docs/PLAN.md §2.3, §2.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -14,6 +14,27 @@ pub enum ViewMode {
     #[value(name = "2d")]
     Desktop2D,
 }
+
+/// Input sub-state of Space3D.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMode {
+    /// WASD + mouselook; keys drive the compositor, clients get nothing.
+    Navigate,
+    /// Keyboard and pointer go to the focused panel; the camera is frozen.
+    Insert,
+}
+
+/// Mouselook sensitivity, radians per (unaccelerated) pointer unit. Config in M7.
+pub const LOOK_SENSITIVITY: f32 = 0.0021;
+/// Walking speed, m/s (x3 with Shift).
+pub const MOVE_SPEED: f32 = 1.5;
+const MAX_PITCH: f32 = 89f32.to_radians();
+
+/// Panel border colors (straight alpha) and width. Config in M7.
+pub const BORDER_FOCUS: [f32; 4] = [1.0, 0.55, 0.0, 1.0];
+pub const BORDER_AIM: [f32; 4] = [1.0, 0.9, 0.1, 1.0];
+pub const BORDER_INSERT: [f32; 4] = [0.2, 0.55, 1.0, 1.0];
+pub const BORDER_WIDTH_PX: f32 = 2.0;
 
 /// Eye height of the home pose (rostrum 1), meters.
 pub const EYE_HEIGHT: f32 = 1.6;
@@ -61,6 +82,105 @@ impl Camera {
     pub fn projection(&self, aspect: f32) -> Mat4 {
         glam::camera::rh::proj::opengl::perspective(self.fov_y, aspect, 0.05, 500.0)
     }
+
+    pub fn view_projection(&self, aspect: f32) -> Mat4 {
+        self.projection(aspect) * self.view()
+    }
+
+    /// Ray from the eye through `ndc` (x right, y up, both in [-1, 1]).
+    pub fn ray_through(&self, ndc: Vec2, aspect: f32) -> Ray {
+        let inv = self.view_projection(aspect).inverse();
+        let far = inv.project_point3(ndc.extend(1.0));
+        Ray {
+            origin: self.position,
+            dir: (far - self.position).normalize(),
+        }
+    }
+
+    pub fn look(&mut self, dx: f32, dy: f32) {
+        self.yaw -= dx * LOOK_SENSITIVITY;
+        self.pitch = (self.pitch - dy * LOOK_SENSITIVITY).clamp(-MAX_PITCH, MAX_PITCH);
+    }
+
+    /// Move in the yaw-only frame: x = right, y = up (world), z = forward.
+    pub fn walk(&mut self, local: Vec3, distance: f32) {
+        let yaw = Quat::from_rotation_y(self.yaw);
+        let forward = yaw * Vec3::NEG_Z;
+        let right = yaw * Vec3::X;
+        let delta = right * local.x + Vec3::Y * local.y + forward * local.z;
+        if delta.length_squared() > 0.0 {
+            self.position += delta.normalize() * distance;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Ray {
+    pub origin: Vec3,
+    pub dir: Vec3,
+}
+
+/// A panel's placement in the world and its pixel size.
+#[derive(Debug, Clone, Copy)]
+pub struct PanelGeom {
+    pub pose: Pose,
+    pub size_m: (f32, f32),
+    pub size_px: (i32, i32),
+}
+
+impl PanelGeom {
+    pub fn model(&self) -> Mat4 {
+        self.pose.model(self.size_m)
+    }
+
+    /// Plane intersection in panel-local units (u right, v up, both in [-0.5, 0.5] when on
+    /// the panel), with the ray distance. Either side of the panel counts.
+    pub fn intersect(&self, ray: &Ray) -> Option<(f32, Vec2)> {
+        let normal = self.pose.rotation * Vec3::Z;
+        let denom = normal.dot(ray.dir);
+        if denom.abs() < 1e-6 {
+            return None;
+        }
+        let t = normal.dot(self.pose.position - ray.origin) / denom;
+        if t <= 0.0 {
+            return None;
+        }
+        let local = self.pose.rotation.inverse() * (ray.origin + ray.dir * t - self.pose.position);
+        Some((
+            t,
+            Vec2::new(local.x / self.size_m.0, local.y / self.size_m.1),
+        ))
+    }
+
+    pub fn hit(&self, ray: &Ray) -> Option<(f32, Vec2)> {
+        self.intersect(ray)
+            .filter(|(_, uv)| uv.x.abs() <= 0.5 && uv.y.abs() <= 0.5)
+    }
+
+    /// Panel-local uv -> surface pixel coordinates (origin top-left).
+    pub fn surface_point(&self, uv: Vec2) -> (f64, f64) {
+        (
+            ((uv.x + 0.5) * self.size_px.0 as f32) as f64,
+            ((0.5 - uv.y) * self.size_px.1 as f32) as f64,
+        )
+    }
+
+    /// World-space corners: top-left, top-right, bottom-right, bottom-left.
+    pub fn corners(&self) -> [Vec3; 4] {
+        let m = self.model();
+        [(-0.5, 0.5), (0.5, 0.5), (0.5, -0.5), (-0.5, -0.5)]
+            .map(|(x, y)| m.transform_point3(Vec3::new(x, y, 0.0)))
+    }
+}
+
+/// Nearest panel hit by `ray`, by index.
+pub fn raycast(panels: &[PanelGeom], ray: &Ray) -> Option<usize> {
+    panels
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.hit(ray).map(|(t, _)| (i, t)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -118,6 +238,51 @@ mod tests {
             let to_center = (center - pose.position).normalize();
             assert!(normal.dot(to_center) > 0.9999);
         }
+    }
+
+    fn panel_ahead() -> PanelGeom {
+        PanelGeom {
+            pose: Pose {
+                position: Vec3::new(0.0, 1.6, -2.0),
+                rotation: Quat::IDENTITY,
+            },
+            size_m: (1.6, 0.9),
+            size_px: (1600, 900),
+        }
+    }
+
+    #[test]
+    fn center_ray_hits_panel_center() {
+        let cam = Camera::home();
+        let ray = cam.ray_through(Vec2::ZERO, 16.0 / 9.0);
+        let (t, uv) = panel_ahead().hit(&ray).expect("hit");
+        assert!((t - 2.0).abs() < 1e-3, "t = {t}");
+        assert!(uv.length() < 1e-4);
+        let (x, y) = panel_ahead().surface_point(uv);
+        assert!((x - 800.0).abs() < 0.5 && (y - 450.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn surface_y_is_top_down() {
+        let p = panel_ahead();
+        let (_, y_top) = p.surface_point(Vec2::new(0.0, 0.5));
+        assert!(y_top.abs() < 1e-3);
+    }
+
+    #[test]
+    fn looking_away_misses() {
+        let mut cam = Camera::home();
+        cam.look(1500.0, 0.0); // ~180 degrees
+        let ray = cam.ray_through(Vec2::ZERO, 1.0);
+        assert!(raycast(&[panel_ahead()], &ray).is_none());
+    }
+
+    #[test]
+    fn walk_forward_follows_yaw() {
+        let mut cam = Camera::home();
+        cam.yaw = std::f32::consts::FRAC_PI_2; // facing -X
+        cam.walk(Vec3::Z, 1.0);
+        assert!((cam.position.x + 1.0).abs() < 1e-5);
     }
 
     #[test]
