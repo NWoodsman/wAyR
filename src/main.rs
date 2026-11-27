@@ -1,4 +1,5 @@
 mod backend;
+mod cursor;
 mod handlers;
 mod input;
 mod state;
@@ -11,14 +12,14 @@ use crate::state::WayrState;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum BackendKind {
-    /// Nested inside the current Wayland/X11 session (development).
-    Winit,
+    /// Window inside a host Wayland compositor, locally or over waypipe (development).
+    Nested,
 }
 
 #[derive(Debug, Parser)]
 #[command(version, about = "wAyR: a 3D spatial Wayland compositor")]
 struct Cli {
-    #[arg(long, value_enum, default_value = "winit")]
+    #[arg(long, value_enum, default_value = "nested")]
     backend: BackendKind,
 
     /// Shell command to launch as a client once the compositor is up (e.g. `foot`).
@@ -34,7 +35,7 @@ fn main() -> Result<()> {
     let display: Display<WayrState> = Display::new()?;
 
     let mut state = match cli.backend {
-        BackendKind::Winit => backend::winit::init(&mut event_loop, display)?,
+        BackendKind::Nested => backend::nested::init(&mut event_loop, display)?,
     };
 
     tracing::info!(socket = ?state.socket_name, "listening");
@@ -46,6 +47,7 @@ fn main() -> Result<()> {
     event_loop.run(None, &mut state, |state| {
         state.space.refresh();
         state.popups.cleanup();
+        state.backend.flush();
         if let Err(err) = state.display_handle.flush_clients() {
             tracing::warn!(?err, "flush_clients failed");
         }

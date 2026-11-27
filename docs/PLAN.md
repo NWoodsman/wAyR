@@ -27,7 +27,7 @@ over a panoramic (phase 1) or gaussian-splat (phase 2) environment, with a
 ```
  ┌──────────────── calloop event loop ────────────────┐
  │                                                    │
- │  Backend (winit nested | udev/DRM on TTY)          │
+ │  Backend (nested Wayland client | udev/DRM on TTY) │
  │     │ input events            ▲ frames             │
  │     ▼                         │                    │
  │  Input router ──► Bindings ──► Actions             │
@@ -48,8 +48,15 @@ over a panoramic (phase 1) or gaussian-splat (phase 2) environment, with a
 ```
 
 ### 2.1 Backends
-- **winit** (development, runs nested in your current session): fast iteration, no
-  scanout. `cargo run -- --winit`.
+- **nested** (development): wAyR is a Wayland client of a host compositor, either local
+  or remote through **waypipe**. Our own SCTK client, not winit, so that we can:
+  - render offscreen on our own render node and present opaque XRGB8888 dmabufs
+    (preferring LINEAR), which waypipe forwards reliably (winit's NVIDIA ARGB surfaces
+    arrived transparent through waypipe);
+  - follow the host's xdg_toplevel size, so tiling resizes in the host reach our output
+    and clients;
+  - use `zwp_pointer_constraints_v1` + `zwp_relative_pointer_v1` for mouselook (M2).
+  No scanout. `cargo run` (default `--backend nested`). See `docs/DEV.md`.
 - **udev/DRM** (real session from a TTY): libseat session, libinput, GBM,
   `DrmCompositor` per output. This is where direct scanout and proper relative
   mouse motion live.
@@ -127,7 +134,7 @@ or `frame.with_context(…)`, and **save and restore the GL state Smithay relies
   what the hardware offers.
 - Advertise **dmabuf feedback** with a scanout tranche for the 2D window so clients
   allocate scanout-capable buffers.
-- The winit backend always composites (no scanout), but the behavior is otherwise identical.
+- The nested backend always composites (no scanout), but the behavior is otherwise identical.
 - **Multi-output (wide view):** the 2D window occupies the output that contains the reticle.
   The **other outputs stop rendering**: no new frames are queued, so they keep the last
   scanned-out frame with no GPU work. Everything not shown is hidden (see 2.5, *Hidden windows*).
@@ -154,7 +161,7 @@ panels **outside every output's frustum** (frustum culling), so turning away fro
 rostrum throttles it. Waybar instances on stopped outputs are hidden the same way.
 
 ### 2.4 Input model
-Inputs arrive from libinput (TTY) or winit (nested), go through the **binding filter**
+Inputs arrive from libinput (TTY) or the host compositor (nested), go through the **binding filter**
 (`KeyboardHandle::input` filter closure), and then:
 
 Two states with **separate binding tables**:
@@ -176,9 +183,9 @@ nearer panels occlude it. Color and width come from config.
 
 `Alt+N` in Desktop2D returns to 3D and flies to rostrum N in one motion.
 
-**Relative motion:** libinput gives this directly. The winit backend only exposes
-absolute motion. We can derive deltas and re-center/lock the host cursor, but expect
-nested-mode mouselook to be rougher than on the TTY.
+**Relative motion:** libinput gives this directly. The nested backend locks the host
+pointer (`zwp_pointer_constraints_v1`) and reads `zwp_relative_pointer_v1` deltas, both of
+which waypipe forwards.
 
 ### 2.5 Scene, rostrums, layouts, animation
 - `Rostrum { digit: u8, pose: Pose, layout: LayoutKind, panels: Vec<PanelId> }`
@@ -292,12 +299,12 @@ Waybar is a normal client that needs these protocols:
 
 ```
 src/
-  main.rs             CLI (--winit | --tty), logging, event loop
+  main.rs             CLI (--backend nested | tty), logging, event loop
   state.rs            WayrState: smithay *State structs + Scene
   handlers/           compositor, xdg_shell, layer_shell, seat, dmabuf,
                       output, xdg_output, foreign_toplevel, workspace
   backend/
-    winit.rs
+    nested.rs         host Wayland client (SCTK): offscreen GBM swapchain → host dmabufs
     udev.rs           session, libinput, DRM devices, DrmCompositor per output
   input/
     router.rs         state-aware dispatch (Space3D / Desktop2D)
@@ -331,7 +338,9 @@ src/
 | `serde`, `toml` | Config + state file | 1 |
 | `notify` | Config hot-reload | 1 |
 | `directories` | XDG paths | 1 |
-| `clap` | CLI (`--winit`/`--tty`, `--config`) | 1 |
+| `smithay-client-toolkit` | Nested backend: host Wayland client | 1 |
+| `xcursor` | Cursor theme loading | 1 |
+| `clap` | CLI (`--backend`, `--config`) | 1 |
 | `tracing`, `tracing-subscriber` | Logging | 1 |
 | `anyhow`, `thiserror` | Errors | 1 |
 | `ply-rs` (or a hand-rolled parser) | Splat loading | 2 |
@@ -352,9 +361,8 @@ All the crates above are pure Rust and need nothing from Nix. The additions are 
 | `tracy` | Frame profiler (with the `tracing-tracy` crate) for 3D frame timing | optional |
 | `apitrace` | GL call capture, complementing RenderDoc | optional |
 
-No XWayland/xcb additions, since we're Wayland only. The existing `xwayland` package can stay
-for now or be removed. The X11 libs in `runtimeLibs` are only for running the winit backend
-nested inside an X session. On a Wayland host they're unused and can be removed.
+No XWayland/xcb additions, since we're Wayland only. The X11 libs in `runtimeLibs` are no
+longer needed now that the winit backend is gone, and can be removed.
 
 ---
 
@@ -362,12 +370,12 @@ nested inside an X session. On a Wayland host they're unused and can be removed.
 
 | # | Milestone | Done when |
 |---|---|---|
-| **M0** | Minimal nested compositor (winit): xdg-shell, seat, shm + dmabuf, 2D rendering | `foot` runs inside it |
+| **M0** | Minimal nested compositor: xdg-shell, seat, shm + dmabuf, 2D rendering, compositor-drawn cursor; nested SCTK backend usable over waypipe | `foot` runs inside it, follows host tile resizes |
 | **M1** | 3D pipeline: offscreen FBO, camera, panels as quads, equirect panorama | Windows float in front of a panorama |
 | **M2** | Space3D state: WASD + mouselook, reticle, picking, 1–2 px aim outline, frustum-culling visibility (hidden-window throttling) | Fly around, see the aimed panel outlined, off-screen clients throttle |
 | **M3** | Rostrums: config seeding, `Ctrl+Shift+N` bind, `Alt+N` fly with tweens, window → `(digit, index)` assignment, state file | `Alt+N` flies smoothly, new windows land on the current rostrum |
 | **M4** | Layouts per rostrum: grid / radial / stack, animated cycling and reflow | Hotkey reflows a rostrum's panels |
-| **M5** | Desktop2D state: separate bindings, hotkey or click to enter, pull-to-frustum tween, 2D handoff and back, other panels suspended | Seamless in/out on winit, typing works in 2D |
+| **M5** | Desktop2D state: separate bindings, hotkey or click to enter, pull-to-frustum tween, 2D handoff and back, other panels suspended | Seamless in/out when nested, typing works in 2D |
 | **M6** | HUD: layer-shell (overlay in 3D, exclusive zone in 2D → panel size), xdg-output, foreign-toplevel, ext-workspace ↔ rostrums | Waybar works in both states |
 | **M7** | Config hot-reload and remappable bindings | Edit config → live change |
 | **M8** | udev/DRM backend: libseat, libinput relative motion, `DrmCompositor`, dmabuf feedback, **direct/overlay scanout in 2D** | `drm_info`/logs confirm the window on a hardware plane |

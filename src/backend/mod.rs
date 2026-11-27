@@ -1,18 +1,25 @@
-pub mod winit;
+pub mod nested;
 
 use smithay::backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma};
 
 /// Backend-specific data owned by the compositor state.
 /// The udev/DRM backend joins as a second variant in M8.
 pub enum Backend {
-    Winit(winit::WinitData),
+    Nested(Box<nested::NestedData>),
 }
 
 impl Backend {
     /// Validate a client dmabuf by importing it into the renderer.
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
         match self {
-            Backend::Winit(data) => data.backend.renderer().import_dmabuf(dmabuf, None).is_ok(),
+            Backend::Nested(data) => data.renderer().import_dmabuf(dmabuf, None).is_ok(),
+        }
+    }
+
+    /// Flush outgoing requests to the host/display (called once per event-loop iteration).
+    pub fn flush(&self) {
+        match self {
+            Backend::Nested(data) => data.flush(),
         }
     }
 }

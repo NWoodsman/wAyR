@@ -1,116 +1,93 @@
 //! Input routing. M0: plain 2D desktop input (this becomes the Desktop2D path).
 //! The Space3D path (WASD + mouselook, aim, click-to-2D) is added in M2.
+//!
+//! Backends translate their native events into these calls: the nested host backend
+//! today, a libinput adapter in M8.
 
 use smithay::{
-    backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-    },
+    backend::input::{ButtonState, KeyState},
     input::{
-        keyboard::FilterResult,
-        pointer::{AxisFrame, ButtonEvent, MotionEvent},
+        keyboard::{FilterResult, Keycode},
+        pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent},
     },
-    utils::SERIAL_COUNTER,
+    utils::{Logical, Point, SERIAL_COUNTER},
 };
 
 use crate::state::WayrState;
 
 impl WayrState {
-    pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
-        match event {
-            InputEvent::Keyboard { event } => {
-                let serial = SERIAL_COUNTER.next_serial();
-                let time = Event::time_msec(&event);
-                let Some(keyboard) = self.seat.get_keyboard() else {
-                    return;
-                };
-                keyboard.input::<(), _>(
-                    self,
-                    event.key_code(),
-                    event.state(),
-                    serial,
-                    time,
-                    |_state, _modifiers, _keysym| {
-                        // Compositor hotkeys (rostrums, 2D toggle, layouts) hook in here.
-                        FilterResult::Forward
-                    },
-                );
-            }
+    pub fn handle_key(&mut self, keycode: Keycode, key_state: KeyState, time: u32) {
+        let serial = SERIAL_COUNTER.next_serial();
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        keyboard.input::<(), _>(
+            self,
+            keycode,
+            key_state,
+            serial,
+            time,
+            |_state, _modifiers, _keysym| {
+                // Compositor hotkeys (rostrums, 2D toggle, layouts) hook in here.
+                FilterResult::Forward
+            },
+        );
+    }
 
-            InputEvent::PointerMotionAbsolute { event } => {
-                let Some(output_geo) = self.usable_area() else {
-                    return;
-                };
-                let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
-                let serial = SERIAL_COUNTER.next_serial();
-                let under = self.surface_under(pos);
-                let Some(pointer) = self.seat.get_pointer() else {
-                    return;
-                };
-                pointer.motion(
-                    self,
-                    under,
-                    &MotionEvent {
-                        location: pos,
-                        serial,
-                        time: event.time_msec(),
-                    },
-                );
-                pointer.frame(self);
-            }
-
-            InputEvent::PointerButton { event } => {
-                let Some(pointer) = self.seat.get_pointer() else {
-                    return;
-                };
-                let serial = SERIAL_COUNTER.next_serial();
-                let button_state = event.state();
-
-                if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
-                    let pos = pointer.current_location();
-                    let window = self.space.element_under(pos).map(|(w, _)| w.clone());
-                    if let Some(window) = window {
-                        self.focus_window(Some(&window));
-                    }
-                }
-
-                pointer.button(
-                    self,
-                    &ButtonEvent {
-                        button: event.button_code(),
-                        state: button_state,
-                        serial,
-                        time: event.time_msec(),
-                    },
-                );
-                pointer.frame(self);
-            }
-
-            InputEvent::PointerAxis { event } => {
-                let source = event.source();
-                let mut frame = AxisFrame::new(event.time_msec()).source(source);
-                for axis in [Axis::Horizontal, Axis::Vertical] {
-                    let amount = event
-                        .amount(axis)
-                        .unwrap_or_else(|| event.amount_v120(axis).unwrap_or(0.0) * 15.0 / 120.0);
-                    if amount != 0.0 {
-                        frame = frame.value(axis, amount);
-                        if let Some(v120) = event.amount_v120(axis) {
-                            frame = frame.v120(axis, v120 as i32);
-                        }
-                    }
-                    if source == AxisSource::Finger && event.amount(axis) == Some(0.0) {
-                        frame = frame.stop(axis);
-                    }
-                }
-                let Some(pointer) = self.seat.get_pointer() else {
-                    return;
-                };
-                pointer.axis(self, frame);
-                pointer.frame(self);
-            }
-
-            _ => {}
+    /// Absolute pointer position in global logical coordinates.
+    pub fn handle_pointer_motion(&mut self, pos: Point<f64, Logical>, time: u32) {
+        let serial = SERIAL_COUNTER.next_serial();
+        let under = self.surface_under(pos);
+        if under.is_none() {
+            // Off any client: clients only reset the cursor on their own surfaces.
+            self.cursor.status = CursorImageStatus::default_named();
         }
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location: pos,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    pub fn handle_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let serial = SERIAL_COUNTER.next_serial();
+
+        if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
+            let pos = pointer.current_location();
+            let window = self.space.element_under(pos).map(|(w, _)| w.clone());
+            if let Some(window) = window {
+                self.focus_window(Some(&window));
+            }
+        }
+
+        pointer.button(
+            self,
+            &ButtonEvent {
+                button,
+                state: button_state,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    pub fn handle_pointer_axis(&mut self, frame: AxisFrame) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        pointer.axis(self, frame);
+        pointer.frame(self);
     }
 }

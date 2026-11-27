@@ -5,7 +5,12 @@
 #   On the VM (inside `nix develop`):  scripts/dev-remote.sh --spawn foot
 #   On your machine:                   ssh -L 13389:localhost:3389 <user>@<vm>
 #   Then connect an RDP client to:     localhost:13389
-#     (Windows: mstsc; Linux: Remmina or `xfreerdp /v:localhost:13389 /cert:ignore`)
+#     sdl-freerdp /v:localhost:13389 /cert:ignore /sec:tls /u:dev /p:dev /smart-sizing
+#
+# Size: weston's RDP frontend ignores client resize requests, so the desktop is a fixed
+# WAYR_RDP_WIDTH x WAYR_RDP_HEIGHT (default 1920x1080) and the client is forced to it.
+# Use `/smart-sizing` to scale it into your client window, or set the size to match your
+# window or monitor (e.g. WAYR_RDP_WIDTH=2560 WAYR_RDP_HEIGHT=1440 with `/f`).
 #
 # weston's RDP backend has no authentication, so it only listens on 127.0.0.1.
 # The SSH tunnel is the access control. Extra args are passed to `cargo run --`.
@@ -27,7 +32,7 @@ fi
 
 unset DISPLAY
 WAYLAND_DISPLAY= weston \
-  --backend=rdp --renderer=gl --shell=kiosk \
+  --backend=rdp --renderer=gl --shell=kiosk --no-resizeable \
   --socket="$HOST_SOCKET" --address=127.0.0.1 --port="$PORT" \
   --width="$WIDTH" --height="$HEIGHT" \
   --rdp-tls-cert="$TLS_DIR/cert.pem" --rdp-tls-key="$TLS_DIR/key.pem" \
@@ -41,5 +46,5 @@ for _ in $(seq 50); do
 done
 [[ -S "$XDG_RUNTIME_DIR/$HOST_SOCKET" ]] || { echo "weston failed to start; see ${TMPDIR:-/tmp}/wayr-weston-rdp.log"; exit 1; }
 
-echo "RDP host listening on 127.0.0.1:$PORT (tunnel: ssh -L 13389:localhost:$PORT ...)"
+echo "RDP host listening on 127.0.0.1:$PORT at ${WIDTH}x${HEIGHT} (tunnel: ssh -L 13389:localhost:$PORT ...)"
 WAYLAND_DISPLAY="$HOST_SOCKET" cargo run -- "$@"

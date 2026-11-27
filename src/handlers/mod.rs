@@ -7,7 +7,7 @@ use std::os::fd::OwnedFd;
 
 use smithay::{
     backend::allocator::dmabuf::Dmabuf,
-    delegate_data_device, delegate_dmabuf, delegate_output, delegate_seat,
+    delegate_cursor_shape, delegate_data_device, delegate_dmabuf, delegate_output, delegate_seat,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     wayland::{
@@ -20,6 +20,7 @@ use smithay::{
                 set_data_device_focus,
             },
         },
+        tablet_manager::TabletSeatHandler,
     },
 };
 
@@ -42,12 +43,16 @@ impl SeatHandler for WayrState {
         set_data_device_focus(dh, seat, client);
     }
 
-    fn cursor_image(&mut self, _seat: &Seat<Self>, _image: CursorImageStatus) {
-        // Nested winit: the host draws the cursor. Client cursor surfaces come with the
-        // DRM backend (M8); Space3D hides the cursor entirely (M2).
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        // Drawn by us (crate::cursor). Space3D will force Hidden (M2).
+        self.cursor.status = image;
     }
 }
 delegate_seat!(WayrState);
+
+// Required by wp_cursor_shape_v1 (tablet tools can also carry cursor shapes).
+impl TabletSeatHandler for WayrState {}
+delegate_cursor_shape!(WayrState);
 
 // --- Selection / data device -------------------------------------------------
 

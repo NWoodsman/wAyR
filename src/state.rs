@@ -14,6 +14,7 @@ use smithay::{
     utils::{Logical, Point},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
+        cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufGlobal, DmabufState},
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
@@ -23,7 +24,7 @@ use smithay::{
     },
 };
 
-use crate::backend::Backend;
+use crate::{backend::Backend, cursor::Cursor};
 
 pub struct WayrState {
     pub start_time: Instant,
@@ -49,6 +50,9 @@ pub struct WayrState {
     pub data_device_state: DataDeviceState,
 
     pub seat: Seat<WayrState>,
+    pub cursor: Cursor,
+    #[allow(dead_code)] // owns the wp_cursor_shape_manager_v1 global
+    pub cursor_shape_state: CursorShapeManagerState,
 }
 
 impl WayrState {
@@ -65,6 +69,7 @@ impl WayrState {
         let dmabuf_state = DmabufState::new();
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
@@ -90,6 +95,8 @@ impl WayrState {
             seat_state,
             data_device_state,
             seat,
+            cursor: Cursor::new(),
+            cursor_shape_state,
         })
     }
 

@@ -88,6 +88,7 @@ impl WayrState {
         let Some(size) = self.usable_area().map(|r| r.size) else {
             return;
         };
+        tracing::debug!(?size, "reconfiguring windows");
         for window in self.space.elements() {
             if let Some(toplevel) = window.toplevel() {
                 toplevel.with_pending_state(|state| state.size = Some(size));

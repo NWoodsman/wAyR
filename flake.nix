@@ -35,13 +35,6 @@
           libgbm
           libglvnd # libEGL / libGLESv2
           pixman
-
-          # winit nested inside an X11 host session (unused on Wayland hosts)
-          libx11
-          libxcursor
-          libxrandr
-          libxi
-          libxcb
         ];
       in
       {
@@ -70,6 +63,7 @@
             drm_info # planes / formats / modifiers for scanout debugging
             mesa-demos # eglinfo / es2gears
             openssl # TLS cert for scripts/dev-remote.sh (weston RDP)
+            adwaita-icon-theme # xcursor theme for the compositor-drawn cursor
           ];
 
           buildInputs = runtimeLibs;
@@ -83,6 +77,9 @@
           RUST_LOG = "info";
 
           shellHook = ''
+            export XCURSOR_PATH="${pkgs.adwaita-icon-theme}/share/icons''${XCURSOR_PATH:+:$XCURSOR_PATH}"
+            export XCURSOR_THEME="''${XCURSOR_THEME:-Adwaita}"
+            export XCURSOR_SIZE="''${XCURSOR_SIZE:-24}"
             echo "wAyR dev shell — $(rustc --version)"
           '';
         };
