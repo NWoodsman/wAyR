@@ -1,0 +1,397 @@
+# wAyR — Design Plan
+
+A Wayland compositor that places client windows in a 3D scene as virtual monitors,
+over a panoramic (phase 1) or gaussian-splat (phase 2) environment, with a
+2D "desktop" state that hands one window straight to the display hardware.
+
+---
+
+## 1. Concepts and vocabulary
+
+| Term | Meaning |
+|---|---|
+| **World** | Right-handed, **Y up, −Z forward, units = meters**. |
+| **Pose** | `position: Vec3` + `rotation: Quat`. Config uses `[yaw, pitch, roll]` in degrees for readability. |
+| **Panel** | A client toplevel placed in the world: pose + pixel size + `pixels_per_meter` → world-space quad. |
+| **Camera** | Pose + vertical FOV. Moved with WASD + mouse in 3D state. |
+| **Rostrum** | A numbered world anchor (pose), keys `1`–`9` and `0` (= rostrum **10**). **Rostrum 1 is the default home**: the startup camera pose and where windows land before any other rostrum is used. `Ctrl+Shift+N` binds the current camera pose to rostrum N; `Alt+N` flies the camera to it. Panels are arranged *at* a rostrum. |
+| **Panel ID** | `(rostrum digit, window index)`, e.g. `3.2` = third rostrum, second window. Its world pose comes from the rostrum pose + the rostrum's layout + the index. |
+| **Layout** | A function that maps a rostrum's N panels to N poses relative to the rostrum: `grid`, `radial`, `stack`. Called "projections" in the brief. |
+| **State** | `Space3D` (navigation) or `Desktop2D` (one window, standard desktop input, ideally direct scanout). Two separate input/render states. |
+| **HUD** | Waybar (layer-shell). Overlaid on the frame in 3D. Reserves its exclusive zone in 2D. |
+
+---
+
+## 2. Architecture
+
+```
+ ┌──────────────── calloop event loop ────────────────┐
+ │                                                    │
+ │  Backend (winit nested | udev/DRM on TTY)          │
+ │     │ input events            ▲ frames             │
+ │     ▼                         │                    │
+ │  Input router ──► Bindings ──► Actions             │
+ │     │ (Space3D / Desktop2D)        │               │
+ │     ▼                              ▼               │
+ │  Smithay protocol state      Scene (camera, panels,│
+ │  (xdg-shell, layer-shell,     rostrums, layouts,   │
+ │   seat, dmabuf, output…)      tweens, mode)        │
+ │     │ client buffers               │               │
+ │     ▼                              ▼               │
+ │  Renderer: GlesRenderer + our GL pipeline (glow)   │
+ │   Space3D:     [Env pass] → [Panel pass] → FBO     │
+ │                → SceneElement + HUD elements       │
+ │   Desktop2D:   WindowElement + HUD elements        │
+ │                → DrmCompositor (plane assignment / │
+ │                  direct scanout)                   │
+ └────────────────────────────────────────────────────┘
+```
+
+### 2.1 Backends
+- **winit** (development, runs nested in your current session): fast iteration, no
+  scanout. `cargo run -- --winit`.
+- **udev/DRM** (real session from a TTY): libseat session, libinput, GBM,
+  `DrmCompositor` per output. This is where direct scanout and proper relative
+  mouse motion live.
+
+Both backends produce a `GlesRenderer` and feed the same `Scene` and render code.
+
+**Wide view (multi-output):** all outputs form one virtual viewport, using the output layout
+positions in pixels. There is one camera whose frustum covers the whole layout. Each output
+renders its own **off-axis sub-frustum** (asymmetric `glFrustum`-style projection cut from the
+full frustum by that output's rectangle), so the image continues seamlessly across monitors.
+Bezels are ignored for now. In M0–M9 we develop on a single output with this math already in
+place, and M10 enables multiple outputs on the DRM backend.
+
+**Wayland only.** XWayland stays out of scope unless we hit apps we can't do without. The
+smithay `xwayland` feature can be added later without changing the architecture.
+
+### 2.2 Rendering pipeline (Space3D)
+Smithay's `GlesRenderer` owns the EGL context. We draw our 3D scene **in the same
+context** with our own GL code:
+
+1. **Import client buffers** with Smithay's normal path (`ImportAll`/`ImportDma`,
+   handled by `on_commit_buffer_handler` + `RendererSurfaceState`). Each surface
+   gets a `GlesTexture`, and `tex_id()` gives us the raw GL name.
+2. **Offscreen FBO with a depth attachment.** Smithay's framebuffers have no depth
+   buffer, so the 3D pass renders into our own FBO (color texture + depth
+   renderbuffer, optionally MSAA and then resolve).
+   - **Env pass:** a full-screen triangle. The fragment shader rebuilds the view ray
+     from `inverse(viewProj)` and samples the **equirectangular** panorama directly,
+     so no cubemap conversion is needed. Depth write is off.
+   - **Panel pass:** one textured quad per panel (`model * view * proj`), depth-tested
+     and sorted back to front for alpha. Subsurfaces and popups are drawn as child
+     quads with a small depth offset.
+3. **Composite:** a custom `RenderElement` (`SceneElement`) draws the FBO texture to
+   the output. Layer-shell (Waybar) elements stack on top of it as ordinary 2D
+   Smithay elements. This keeps us inside Smithay's damage tracking and
+   `DrmCompositor` flow.
+
+**GL bindings:** use `glow`, loaded via Smithay's EGL `get_proc_address`. Smithay's
+internal `ffi::Gles2` is GLES2-only, and we want ES 3.0 features (VAOs,
+instancing, `texelFetch`, MRT). Run our calls inside `renderer.with_context(|gl| …)`
+or `frame.with_context(…)`, and **save and restore the GL state Smithay relies on**
+(bound FBO, program, blend state, viewport, scissor, VAO).
+
+**Texture gotchas we'll need to handle:**
+- Some dmabufs import as `GL_TEXTURE_EXTERNAL_OES`, so they need a `samplerExternalOES`
+  shader variant.
+- Format swizzle (ARGB/XRGB vs RGBA), premultiplied alpha, and opaque formats (ignore alpha).
+- Buffer transform, y-flip, and buffer scale/viewporter.
+- **Minification aliasing:** client textures have no mipmaps, so panels far away or seen
+  at steep angles shimmer. Options: anisotropic filtering where available, MSAA, or
+  copy damaged textures into a mip-mapped texture (`glGenerateMipmap`) only for
+  panels below 1:1 pixel density. Start with anisotropic filtering + MSAA.
+
+### 2.3 Desktop2D state and direct scanout
+- **Enter (hotkey in 3D):** take the aimed panel (the one under the center reticle) and tween
+  the **camera** to a pose facing it at distance `d = (H_world / 2) / tan(fov_y / 2)`, so
+  the panel fills the frustum where it will sit in 2D. Store the previous camera pose.
+  When the tween finishes, switch to `Desktop2D`.
+- **In Desktop2D:** render only `WaylandSurfaceRenderElement`s for that window + Waybar.
+  `DrmCompositor` assigns planes. A window buffer goes to **direct scanout** when it is
+  a dmabuf with a plane-compatible format/modifier and no transform. Otherwise it falls
+  back to GL composition, which is still correct, just not zero-copy.
+- **Exit (same hotkey):** switch back to `Space3D` at the 2D-equivalent camera pose, then
+  tween back to the stored pose.
+- **Panel size = usable screen area** (output mode minus Waybar's exclusive zone). A panel's
+  3D size therefore equals its 2D geometry, so the last 3D frame and the first 2D frame match
+  pixel for pixel with no resize. The enter tween targets the *usable* rectangle, not the
+  full frustum. If the exclusive zone changes, all panels are reconfigured.
+- **Scanout with a reserved Waybar zone:** the window doesn't cover the whole output, so it
+  can't be the primary plane. Instead:
+  - the window goes on an **overlay plane** and the primary plane holds a composited
+    Waybar + background, or
+  - if the hardware has no suitable overlay plane, everything is composited.
+  Smithay's `DrmCompositor` makes this choice automatically each frame. `drm_info` shows
+  what the hardware offers.
+- Advertise **dmabuf feedback** with a scanout tranche for the 2D window so clients
+  allocate scanout-capable buffers.
+- The winit backend always composites (no scanout), but the behavior is otherwise identical.
+- **Multi-output (wide view):** the 2D window occupies the output that contains the reticle.
+  The **other outputs stop rendering**: no new frames are queued, so they keep the last
+  scanned-out frame with no GPU work. Everything not shown is hidden (see 2.5, *Hidden windows*).
+
+### 2.3.1 Hidden windows (background tasks)
+We use the same mechanisms as sway, niri, KWin and Mutter, so clients throttle themselves
+instead of being frozen by force:
+1. **No frame callbacks.** A surface that isn't presented gets no `wl_surface.frame` done
+   events. Well-behaved clients (anything using a frame-callback render loop: GTK, Qt,
+   Chromium, foot, mpv) stop rendering and keep their state. This is the main mechanism.
+2. **`xdg_toplevel` `suspended` state** (xdg-shell v6). Sent in a `configure` when a toplevel
+   becomes hidden and cleared when it is shown again. Clients can pause animations, video
+   decode, and so on. Smithay exposes it via `xdg_toplevel::State::Suspended`.
+3. **`wl_surface.leave(output)`** when a panel is no longer shown on any output, and
+   `enter` when it is shown again. Clients use this for scale and refresh decisions.
+4. **Watchdog frame callback:** send one done event to hidden surfaces at a low rate
+   (about every 1 s, as sway does) so clients waiting on a callback before shutting down or
+   processing don't deadlock.
+5. Clients keep their buffers. On return, the last committed buffer is shown immediately
+   while the client resumes.
+
+Hidden means: in **Desktop2D**, every panel except the 2D one (all outputs). In **Space3D**,
+panels **outside every output's frustum** (frustum culling), so turning away from a
+rostrum throttles it. Waybar instances on stopped outputs are hidden the same way.
+
+### 2.4 Input model
+Inputs arrive from libinput (TTY) or winit (nested), go through the **binding filter**
+(`KeyboardHandle::input` filter closure), and then:
+
+Two states with **separate binding tables**:
+
+| State | Mouse | Keyboard |
+|---|---|---|
+| **Space3D** | Relative motion → camera yaw/pitch. Cursor hidden, center reticle. **Left click on the aimed panel = 2D toggle** (same action as the hotkey). Clients get **no** input. | WASD/QE move. Rostrum, layout, and 2D-toggle hotkeys. Nothing is forwarded to clients. |
+| **Desktop2D** | Normal desktop pointer to the window and Waybar. | Normal keyboard focus on the window. Only a small set of compositor hotkeys (2D toggle, `Alt+N`) is intercepted. Movement bindings are disabled. |
+
+**Aiming** in 3D uses one ray from the camera through the reticle, tested against the panel
+rectangles (ray vs oriented rectangle, nearest hit wins). The aimed panel is the target for
+both the 2D hotkey and the left click. Clients never receive input while in 3D.
+
+**Aim highlight:** a **1–2 px outline** around the aimed panel's projected rectangle, with
+constant screen-space width at any distance or angle. Implementation: project the 4 corners to
+screen space, then draw each edge as a thin screen-space quad (`glLineWidth > 1` isn't
+reliably supported on GLES drivers). It's drawn after the panel pass with depth test on, so
+nearer panels occlude it. Color and width come from config.
+
+`Alt+N` in Desktop2D returns to 3D and flies to rostrum N in one motion.
+
+**Relative motion:** libinput gives this directly. The winit backend only exposes
+absolute motion. We can derive deltas and re-center/lock the host cursor, but expect
+nested-mode mouselook to be rougher than on the TTY.
+
+### 2.5 Scene, rostrums, layouts, animation
+- `Rostrum { digit: u8, pose: Pose, layout: LayoutKind, panels: Vec<PanelId> }`
+- `Panel { id: (u8, usize), surface, pose, size_px, ppm, target: Option<Tween<Pose>> }`
+- **Rostrums 1–10** (key `0` = 10). Rostrum 1 is home: it always exists (config or the world
+  origin at eye height), and it's the startup camera pose and the initial current rostrum.
+  Unbound rostrums are skipped by `Alt+N` (no-op) until bound.
+- **Window assignment:** a new toplevel joins the **current rostrum** (the last one flown
+  to or bound) at the next index, unless a config rule with a matching `app_id`/title names
+  a rostrum. Closing a window compacts the indices and the layout reflows. A hotkey moves the
+  aimed panel to another rostrum (`Super+Shift+N`).
+- **Layouts** are pure functions `fn(n, params) -> Vec<Pose>` in **rostrum-local space**,
+  composed with the rostrum pose. Each rostrum has its own layout:
+  - `grid`: rows × cols on a plane at distance `r`, with a gap in meters.
+  - `radial`: panels on an arc (or cylinder rows) of radius `r`, each facing the center.
+  - `stack`: horizontal row at the same distance, flat or slightly curved.
+- A hotkey cycles the current rostrum's layout, and its panels tween to their new poses.
+- **Rebinding a rostrum** (`Ctrl+Shift+N`) moves its anchor to the current camera pose, and
+  its panels tween along with it.
+- **Tweens:** time-based, with lerp for positions, slerp for rotations, and easing
+  (cubic in/out). Rostrum jumps use the same tween on the camera. All tweens use a
+  monotonic clock and run in the frame callback, so they're frame-rate independent.
+- **Frame callbacks / visibility:** see 2.3.1. Panels outside the frustum are hidden
+  (no callbacks, `suspended`, low-rate watchdog).
+
+### 2.6 Config
+TOML at `$XDG_CONFIG_HOME/wayr/config.toml`, hot-reloaded with `notify`. User-written,
+**never rewritten by the compositor**. Rostrums can be seeded in config. Runtime rebinds are
+stored separately in `$XDG_STATE_HOME/wayr/state.toml`, and state overrides config.
+
+```toml
+[camera]
+fov_y = 70.0            # degrees
+move_speed = 2.0        # m/s
+look_sensitivity = 0.12 # deg per mouse count
+
+[environment]
+kind = "panorama"       # "panorama" | "splat" (phase 2) | "color"
+path = "~/pano/fjord.jpg"
+yaw_offset = 0.0
+
+[panels]
+size = "usable"         # output minus Waybar exclusive zone (only option for now)
+pixels_per_meter = 3200 # 1920 px → 0.6 m, about a 27" monitor
+default_layout = "radial"
+
+[layouts.radial]
+radius = 1.2
+arc_degrees = 120
+
+[highlight]
+color = "#7fd4ff"
+width_px = 1.5
+
+[[rostrum]]
+digit = 1               # home; key 0 = rostrum 10
+position = [0.0, 1.6, 0.0]
+rotation = [0.0, 0.0, 0.0]   # yaw, pitch, roll (deg)
+layout = "radial"
+
+[[rostrum]]
+digit = 2
+position = [0.0, 1.6, -8.0]
+rotation = [180.0, 0.0, 0.0]
+layout = "grid"
+
+[[rule]]                # optional: send matching windows to a rostrum
+app_id = "foot"
+rostrum = 2
+
+[bindings.space3d]
+"Ctrl+Shift+{1-9}" = "rostrum-bind"
+"Alt+{1-9}"        = "rostrum-go"
+"Super+Shift+{1-9}"= "panel-move-to-rostrum"
+"Super+L"          = "layout-cycle"
+"Super+Return"     = "enter-2d"        # aimed panel
+"W/A/S/D/Q/E"      = "move"            # built in, remappable
+
+[bindings.desktop2d]
+"Super+Return"     = "exit-2d"
+"Alt+{1-9}"        = "rostrum-go"      # exits 2D and flies
+```
+
+### 2.7 Waybar / HUD
+Waybar is a normal client that needs these protocols:
+- **wlr-layer-shell** (`smithay::wayland::shell::wlr_layer` + `desktop::LayerMap`):
+  required. Drawn as 2D HUD elements after the scene in both states. Its exclusive zone
+  is **ignored in Space3D** (overlay) and **honored in Desktop2D** (it determines the
+  usable area, which is the panel size).
+- **Wide view:** one Waybar per output (Waybar's default), each anchored to its own output.
+- **xdg-output** + `wl_output`: required for positioning.
+- **wlr-foreign-toplevel-management**: needed for the taskbar module.
+- **ext-workspace-v1**: optional. **Rostrums map naturally to workspaces**, so Waybar's
+  workspace buttons show rostrums 1–9 (active = current) and clicking one flies there.
+- Waybar's `sway/*` and `hyprland/*` modules use those compositors' IPC, and we
+  won't emulate them.
+
+### 2.8 Phase 2: gaussian splats
+- Load `.ply` (3DGS), `.splat`, and later `.spz`.
+- Render as instanced screen-space quads: per-splat 2D covariance projection in the vertex
+  shader, Gaussian falloff in the fragment shader, blended back to front.
+- **Depth sort** is the hard part. GLES 3.0 has no compute shaders, so do a CPU radix sort on a
+  worker thread (as web splat viewers do), re-sorted when the camera moves past a threshold,
+  with the index buffer uploaded asynchronously. Option: a GPU sort if we target ES 3.1.
+- Splats replace the Env pass. Panels still depth-test against them if we write
+  approximate splat depth. Start without depth interaction (splats = background).
+
+---
+
+## 3. Source layout (proposed)
+
+```
+src/
+  main.rs             CLI (--winit | --tty), logging, event loop
+  state.rs            WayrState: smithay *State structs + Scene
+  handlers/           compositor, xdg_shell, layer_shell, seat, dmabuf,
+                      output, xdg_output, foreign_toplevel, workspace
+  backend/
+    winit.rs
+    udev.rs           session, libinput, DRM devices, DrmCompositor per output
+  input/
+    router.rs         state-aware dispatch (Space3D / Desktop2D)
+    bindings.rs       per-state binding tables, combo parsing → Action
+  scene/
+    camera.rs  panel.rs  rostrum.rs  layout.rs  tween.rs  pick.rs
+    viewport.rs       wide-view layout → per-output off-axis projections
+  render/
+    gl.rs             glow context, shader/program helpers, state save/restore
+    target.rs         offscreen FBO (color + depth, MSAA)
+    env_panorama.rs   equirect background
+    panels.rs         panel quad pass, external-OES variant
+    element.rs        SceneElement: RenderElement wrapping the FBO
+    shaders/*.glsl
+  config/
+    mod.rs  watch.rs
+  env/splat/          (phase 2)
+```
+
+---
+
+## 4. Dependencies
+
+### 4.1 Rust crates
+| Crate | Purpose | Phase |
+|---|---|---|
+| `smithay` (current features; no `xwayland`) | Compositor core, backends, GlesRenderer | 1 |
+| `glow` | GLES 3 bindings for our pipeline | 1 |
+| `glam` | Vec/Mat/Quat math | 1 |
+| `image` (jpeg, png; maybe `hdr`/`exr`) | Load panoramas | 1 |
+| `serde`, `toml` | Config + state file | 1 |
+| `notify` | Config hot-reload | 1 |
+| `directories` | XDG paths | 1 |
+| `clap` | CLI (`--winit`/`--tty`, `--config`) | 1 |
+| `tracing`, `tracing-subscriber` | Logging | 1 |
+| `anyhow`, `thiserror` | Errors | 1 |
+| `ply-rs` (or a hand-rolled parser) | Splat loading | 2 |
+| `rayon` / `crossbeam-channel` | Splat sort worker | 2 |
+
+Easing/tweens are small enough to write ourselves. Keysyms come from Smithay's
+re-exported `xkbcommon`.
+
+### 4.2 Dev shell additions
+All the crates above are pure Rust and need nothing from Nix. The additions are tools only:
+
+| Package | Why | When |
+|---|---|---|
+| `waybar` | HUD test client | now |
+| `wev` | Check which keys and pointer events reach clients in 2D state | now |
+| `glslang` | `glslangValidator` to check our GLSL ES shaders | now |
+| `drm_info` | Inspect planes, formats, and modifiers (overlay-plane scanout with Waybar) | now |
+| `tracy` | Frame profiler (with the `tracing-tracy` crate) for 3D frame timing | optional |
+| `apitrace` | GL call capture, complementing RenderDoc | optional |
+
+No XWayland/xcb additions, since we're Wayland only. The existing `xwayland` package can stay
+for now or be removed. The X11 libs in `runtimeLibs` are only for running the winit backend
+nested inside an X session. On a Wayland host they're unused and can be removed.
+
+---
+
+## 5. Milestones
+
+| # | Milestone | Done when |
+|---|---|---|
+| **M0** | Minimal nested compositor (winit): xdg-shell, seat, shm + dmabuf, 2D rendering | `foot` runs inside it |
+| **M1** | 3D pipeline: offscreen FBO, camera, panels as quads, equirect panorama | Windows float in front of a panorama |
+| **M2** | Space3D state: WASD + mouselook, reticle, picking, 1–2 px aim outline, frustum-culling visibility (hidden-window throttling) | Fly around, see the aimed panel outlined, off-screen clients throttle |
+| **M3** | Rostrums: config seeding, `Ctrl+Shift+N` bind, `Alt+N` fly with tweens, window → `(digit, index)` assignment, state file | `Alt+N` flies smoothly, new windows land on the current rostrum |
+| **M4** | Layouts per rostrum: grid / radial / stack, animated cycling and reflow | Hotkey reflows a rostrum's panels |
+| **M5** | Desktop2D state: separate bindings, hotkey or click to enter, pull-to-frustum tween, 2D handoff and back, other panels suspended | Seamless in/out on winit, typing works in 2D |
+| **M6** | HUD: layer-shell (overlay in 3D, exclusive zone in 2D → panel size), xdg-output, foreign-toplevel, ext-workspace ↔ rostrums | Waybar works in both states |
+| **M7** | Config hot-reload and remappable bindings | Edit config → live change |
+| **M8** | udev/DRM backend: libseat, libinput relative motion, `DrmCompositor`, dmabuf feedback, **direct/overlay scanout in 2D** | `drm_info`/logs confirm the window on a hardware plane |
+| **M9** | Gaussian splat environment | Splat scene replaces panorama |
+| **M10** | Wide view on multiple outputs (off-axis sub-frusta) | Scene continues seamlessly across monitors |
+
+HUD moved ahead of DRM because the 2D panel size depends on Waybar's exclusive zone.
+M8 can move earlier if nested mouselook (M2) proves too awkward.
+
+---
+
+## 6. Decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| 1 | Input | Two states. Space3D = navigation only. The 2D hotkey switches to Desktop2D with standard desktop input and movement bindings disabled. |
+| 2 | Window placement | Numbered **rostrums** (world anchors) mapped to digits. Each window = `(digit, index)` → pose via the rostrum's layout. |
+| 3 | Waybar | Overlay HUD in 3D. Exclusive zone reserved in 2D. |
+| 4 | Panel size | Screen size, specifically the usable area (output minus Waybar zone), for a seamless 2D handoff. |
+| 5 | XWayland | Out of scope. Wayland only unless major app gaps appear. |
+| 6 | Multi-monitor | One wide viewport with per-output off-axis projections. In 2D, the other outputs stop rendering. |
+| 7 | Hidden windows | Canonical throttling: no frame callbacks, `xdg_toplevel` `suspended`, `wl_surface.leave`, ~1 s watchdog callback. Applies to non-2D panels and to off-frustum panels in 3D. |
+| 8 | Rostrum numbering | Keys `1`–`9`, `0` = rostrum 10. Rostrum 1 = default home. |
+| 9 | 3D clicking | Clicking the aimed panel = the 2D toggle. Aimed panel gets a 1–2 px screen-space outline. No other input reaches clients in 3D. |
+
+## 7. Open questions
+- None blocking. Revisit after M5 (2D handoff feel) and M8 (real scanout behavior).

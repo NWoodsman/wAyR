@@ -36,7 +36,7 @@
           libglvnd # libEGL / libGLESv2
           pixman
 
-          # winit / X11 backend (nested dev sessions)
+          # winit nested inside an X11 host session (unused on Wayland hosts)
           libx11
           libxcursor
           libxrandr
@@ -61,8 +61,13 @@
             wlr-randr
             weston # weston-terminal etc. as test clients
             foot # lightweight test client
-            xwayland
+            waybar # HUD test client
+            wev # inspect input reaching clients
             renderdoc
+            apitrace # GL call capture
+            tracy # frame profiler (tracing-tracy)
+            glslang # glslangValidator for GLSL ES shaders
+            drm_info # planes / formats / modifiers for scanout debugging
             mesa-demos # eglinfo / es2gears
           ];
 
