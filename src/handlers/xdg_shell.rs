@@ -36,10 +36,15 @@ impl XdgShellHandler for WayrState {
         tracing::debug!(?size, "new toplevel");
         let window = Window::new_wayland_window(surface);
         self.space.map_element(window.clone(), (0, 0), true);
+        self.panels.push(window.clone());
+        self.scene_dirty = true;
         self.focus_window(Some(&window));
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.panels
+            .retain(|w| w.toplevel().is_some_and(|t| t != &surface));
+        self.scene_dirty = true;
         let next = self
             .space
             .elements()

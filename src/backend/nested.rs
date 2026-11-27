@@ -30,11 +30,14 @@ use smithay::{
         egl::{EGLContext, EGLDisplay},
         input::{Axis, AxisSource, ButtonState, KeyState},
         renderer::{
-            Bind, ExportMem, ImportDma, TextureMapping, damage::OutputDamageTracker,
-            gles::GlesRenderer,
+            Bind, ExportMem, Frame as _, ImportDma, Renderer as _, Texture as _, TextureMapping,
+            damage::OutputDamageTracker,
+            gles::{GlesRenderer, GlesTarget, GlesTexture},
+            sync::SyncPoint,
+            utils::{import_surface_tree, with_renderer_surface_state},
         },
     },
-    desktop::space::render_output,
+    desktop::{Window, space::render_output},
     input::{keyboard::Keycode, pointer::AxisFrame},
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -84,7 +87,7 @@ use smithay_client_toolkit::{
         WaylandSurface,
         xdg::{
             XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+            window::{Window as HostWindow, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
     shm::{
@@ -94,7 +97,12 @@ use smithay_client_toolkit::{
 };
 
 use super::Backend;
-use crate::{cursor::CursorRenderElement, state::WayrState};
+use crate::{
+    cursor::CursorRenderElement,
+    render::{PanelDraw, Panorama, SceneRenderer},
+    scene::{self, Camera, ViewMode},
+    state::WayrState,
+};
 
 const CLEAR_COLOR: [f32; 4] = [0.08, 0.08, 0.1, 1.0];
 const DEFAULT_SIZE: (i32, i32) = (1280, 800);
@@ -165,9 +173,10 @@ pub struct NestedData {
     queue: EventQueue<HostState>,
     qh: QueueHandle<HostState>,
     host: HostState,
-    window: Window,
+    window: HostWindow,
 
     renderer: GlesRenderer,
+    scene: SceneRenderer,
     swapchain: Swapchain<GbmAllocator<DeviceFd>>,
     presentation: Presentation,
     /// Slots attached to the host and not yet released, by wl_buffer id.
@@ -260,7 +269,13 @@ pub fn init(
     let gbm = GbmDevice::new(device_fd).context("creating GBM device")?;
     let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }.context("creating EGL display")?;
     let context = EGLContext::new(&egl_display).context("creating EGL context")?;
-    let renderer = unsafe { GlesRenderer::new(context) }.context("creating GLES renderer")?;
+    let mut renderer = unsafe { GlesRenderer::new(context) }.context("creating GLES renderer")?;
+    let panorama = Panorama::from_env_or_default();
+    let scene = renderer
+        .with_context(|_| SceneRenderer::new(&panorama))
+        .context("GL context for scene renderer")?
+        .context("creating scene renderer")?;
+    drop(panorama);
 
     let use_shm = force_shm || host.dmabuf.version().is_none();
     let (modifiers, presentation) = if use_shm {
@@ -346,6 +361,7 @@ pub fn init(
             host,
             window,
             renderer,
+            scene,
             swapchain,
             presentation,
             in_flight: Vec::new(),
@@ -537,10 +553,20 @@ fn handle_host_event(state: &mut WayrState, event: HostEvent) {
 
 fn render(state: &mut WayrState, force_commit: bool) {
     let time = state.elapsed_ms();
-    let Backend::Nested(data) = &mut state.backend;
-    if !data.configured || (data.frame_pending && !force_commit) {
-        return;
+    let space3d = state.view == ViewMode::Space3D;
+    {
+        let Backend::Nested(data) = &mut state.backend;
+        if !data.configured || (data.frame_pending && !force_commit) {
+            return;
+        }
+        // The 3D pass has no damage tracking: only redraw when something changed.
+        if space3d && !state.scene_dirty && !force_commit {
+            schedule_idle_redraw(data);
+            send_frame_callbacks(state, time);
+            return;
+        }
     }
+    let Backend::Nested(data) = &mut state.backend;
 
     let slot = match data.swapchain.acquire() {
         Ok(Some(slot)) => slot,
@@ -573,9 +599,23 @@ fn render(state: &mut WayrState, force_commit: bool) {
         .get_pointer()
         .map(|p| p.current_location())
         .unwrap_or_default();
-    let cursor_elements = state
-        .cursor
-        .render_elements(&mut data.renderer, pointer_pos, 1.0);
+    // Space3D hides the pointer (M2 adds a reticle).
+    let cursor_elements = if space3d {
+        Vec::new()
+    } else {
+        state
+            .cursor
+            .render_elements(&mut data.renderer, pointer_pos, 1.0)
+    };
+    let panels = if space3d {
+        state.scene_dirty = false;
+        let panels = collect_panels(&mut data.renderer, &state.panels, data.size);
+        let live: HashSet<u32> = panels.iter().map(|p| p.tex_id).collect();
+        data.scene.retain_textures(|id| live.contains(&id));
+        panels
+    } else {
+        Vec::new()
+    };
 
     let age = if force_commit { 0 } else { slot.age() as usize };
     let shm = matches!(data.presentation, Presentation::Shm { .. });
@@ -587,27 +627,49 @@ fn render(state: &mut WayrState, force_commit: bool) {
                 return;
             }
         };
-        let damage = match render_output::<_, CursorRenderElement<GlesRenderer>, _, _>(
-            &data.output,
-            &mut data.renderer,
-            &mut target,
-            1.0,
-            age,
-            [&state.space],
-            &cursor_elements,
-            &mut data.damage_tracker,
-            CLEAR_COLOR,
-        ) {
-            Ok(result) => {
-                // The host reads the buffer once we commit; NVIDIA has no implicit sync.
-                if let Err(err) = result.sync.wait() {
-                    tracing::warn!(?err, "render sync interrupted");
+        let damage = if space3d {
+            match render_scene(
+                &mut data.renderer,
+                &mut target,
+                &mut data.scene,
+                data.size,
+                &state.camera,
+                &panels,
+            ) {
+                Ok(sync) => {
+                    if let Err(err) = sync.wait() {
+                        tracing::warn!(?err, "render sync interrupted");
+                    }
+                    Some(vec![Rectangle::from_size(data.size.into())])
                 }
-                result.damage.cloned()
+                Err(err) => {
+                    tracing::error!(?err, "scene render failed");
+                    return;
+                }
             }
-            Err(err) => {
-                tracing::error!(?err, "render failed");
-                return;
+        } else {
+            match render_output::<_, CursorRenderElement<GlesRenderer>, _, _>(
+                &data.output,
+                &mut data.renderer,
+                &mut target,
+                1.0,
+                age,
+                [&state.space],
+                &cursor_elements,
+                &mut data.damage_tracker,
+                CLEAR_COLOR,
+            ) {
+                Ok(result) => {
+                    // The host reads the buffer once we commit; NVIDIA has no implicit sync.
+                    if let Err(err) = result.sync.wait() {
+                        tracing::warn!(?err, "render sync interrupted");
+                    }
+                    result.damage.cloned()
+                }
+                Err(err) => {
+                    tracing::error!(?err, "render failed");
+                    return;
+                }
             }
         };
         let changed = damage.as_ref().is_some_and(|d| !d.is_empty()) || force_commit;
@@ -763,6 +825,99 @@ fn host_dmabuf_buffer(
     Some(buffer)
 }
 
+/// Import client buffers and place one panel per toplevel (M1: arc around home).
+fn collect_panels(
+    renderer: &mut GlesRenderer,
+    windows: &[Window],
+    output_size: (i32, i32),
+) -> Vec<PanelDraw> {
+    let ctx = renderer.context_id();
+    let mut textures = Vec::new();
+    for window in windows {
+        let Some(toplevel) = window.toplevel() else {
+            continue;
+        };
+        let surface = toplevel.wl_surface();
+        if let Err(err) = import_surface_tree(renderer, surface) {
+            tracing::warn!(?err, "failed to import client buffer");
+            continue;
+        }
+        let tex = with_renderer_surface_state(surface, |s| {
+            Some((
+                s.texture::<GlesTexture>(ctx.clone())?.clone(),
+                s.surface_size()?,
+            ))
+        })
+        .flatten();
+        textures.extend(tex);
+    }
+
+    // Panels are the usable output size in pixels; that height maps to PANEL_HEIGHT_M.
+    let ppm = output_size.1.max(1) as f32 / scene::PANEL_HEIGHT_M;
+    let sizes: Vec<(f32, f32)> = textures
+        .iter()
+        .map(|(_, size)| (size.w as f32 / ppm, size.h as f32 / ppm))
+        .collect();
+    let widths: Vec<f32> = sizes.iter().map(|s| s.0).collect();
+    let poses = scene::arc_layout(
+        &widths,
+        Camera::home().position,
+        scene::ARC_RADIUS_M,
+        scene::ARC_GAP_M,
+    );
+
+    textures
+        .iter()
+        .zip(poses)
+        .zip(sizes)
+        .map(|(((tex, _), pose), size)| PanelDraw {
+            tex_id: tex.tex_id(),
+            y_inverted: tex.is_y_inverted(),
+            opaque: tex.format().is_some_and(|f| !has_alpha(f)),
+            model: pose.model(size),
+        })
+        .collect()
+}
+
+fn has_alpha(format: Fourcc) -> bool {
+    use Fourcc::*;
+    matches!(
+        format,
+        Argb8888
+            | Abgr8888
+            | Rgba8888
+            | Bgra8888
+            | Argb2101010
+            | Abgr2101010
+            | Rgba1010102
+            | Bgra1010102
+            | Abgr16161616f
+            | Argb16161616f
+    )
+}
+
+fn render_scene(
+    renderer: &mut GlesRenderer,
+    target: &mut GlesTarget<'_>,
+    scene: &mut SceneRenderer,
+    size: (i32, i32),
+    camera: &Camera,
+    panels: &[PanelDraw],
+) -> Result<SyncPoint> {
+    let mut frame = renderer.render(target, size.into(), Transform::Normal)?;
+    let aspect = size.0 as f32 / size.1.max(1) as f32;
+    frame.with_context(|_| {
+        scene.render(
+            size,
+            camera.view(),
+            camera.view_rotation(),
+            camera.projection(aspect),
+            panels,
+        )
+    })??;
+    Ok(frame.finish()?)
+}
+
 fn schedule_idle_redraw(data: &mut NestedData) {
     if data.idle_redraw_scheduled {
         return;
@@ -845,14 +1000,14 @@ impl OutputHandler for HostState {
 }
 
 impl WindowHandler for HostState {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &HostWindow) {
         self.events.push(HostEvent::Close);
     }
     fn configure(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &Window,
+        _: &HostWindow,
         configure: WindowConfigure,
         _serial: u32,
     ) {

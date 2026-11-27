@@ -2,6 +2,8 @@ mod backend;
 mod cursor;
 mod handlers;
 mod input;
+mod render;
+mod scene;
 mod state;
 
 use anyhow::Result;
@@ -22,6 +24,10 @@ struct Cli {
     #[arg(long, value_enum, default_value = "nested")]
     backend: BackendKind,
 
+    /// Start in 3D space (default) or the flat 2D desktop.
+    #[arg(long, value_enum, default_value = "3d")]
+    view: scene::ViewMode,
+
     /// Shell command to launch as a client once the compositor is up (e.g. `foot`).
     #[arg(long)]
     spawn: Option<String>,
@@ -38,7 +44,8 @@ fn main() -> Result<()> {
         BackendKind::Nested => backend::nested::init(&mut event_loop, display)?,
     };
 
-    tracing::info!(socket = ?state.socket_name, "listening");
+    state.view = cli.view;
+    tracing::info!(socket = ?state.socket_name, view = ?state.view, "listening");
 
     if let Some(cmd) = &cli.spawn {
         spawn(&state, cmd);

@@ -24,7 +24,11 @@ use smithay::{
     },
 };
 
-use crate::{backend::Backend, cursor::Cursor};
+use crate::{
+    backend::Backend,
+    cursor::Cursor,
+    scene::{Camera, ViewMode},
+};
 
 pub struct WayrState {
     pub start_time: Instant,
@@ -37,6 +41,14 @@ pub struct WayrState {
     /// 2D scene for M0. The 3D scene (panels, rostrums, camera) is layered on in M1.
     pub space: Space<Window>,
     pub popups: PopupManager,
+
+    // 3D scene
+    pub view: ViewMode,
+    pub camera: Camera,
+    /// Toplevels in creation order (stable panel slots; Space order changes on raise).
+    pub panels: Vec<Window>,
+    /// Something visible changed since the last presented 3D frame.
+    pub scene_dirty: bool,
 
     // Protocol state
     pub compositor_state: CompositorState,
@@ -86,6 +98,10 @@ impl WayrState {
             backend,
             space: Space::default(),
             popups: PopupManager::default(),
+            view: ViewMode::Space3D,
+            camera: Camera::home(),
+            panels: Vec::new(),
+            scene_dirty: true,
             compositor_state,
             xdg_shell_state,
             shm_state,

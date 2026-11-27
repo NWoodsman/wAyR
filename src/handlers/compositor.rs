@@ -31,6 +31,7 @@ impl CompositorHandler for WayrState {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.scene_dirty = true;
 
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();

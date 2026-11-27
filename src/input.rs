@@ -13,7 +13,7 @@ use smithay::{
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
-use crate::state::WayrState;
+use crate::{scene::ViewMode, state::WayrState};
 
 impl WayrState {
     pub fn handle_key(&mut self, keycode: Keycode, key_state: KeyState, time: u32) {
@@ -36,6 +36,9 @@ impl WayrState {
 
     /// Absolute pointer position in global logical coordinates.
     pub fn handle_pointer_motion(&mut self, pos: Point<f64, Logical>, time: u32) {
+        if self.view == ViewMode::Space3D {
+            return; // M2: mouselook + aim instead.
+        }
         let serial = SERIAL_COUNTER.next_serial();
         let under = self.surface_under(pos);
         if under.is_none() {
@@ -58,6 +61,9 @@ impl WayrState {
     }
 
     pub fn handle_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+        if self.view == ViewMode::Space3D {
+            return; // M2: click on the aimed panel enters 2D (M5).
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -84,6 +90,9 @@ impl WayrState {
     }
 
     pub fn handle_pointer_axis(&mut self, frame: AxisFrame) {
+        if self.view == ViewMode::Space3D {
+            return;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
