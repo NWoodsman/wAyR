@@ -1,0 +1,176 @@
+use smithay::{
+    delegate_xdg_shell,
+    desktop::{
+        PopupKind, PopupManager, Space, Window, find_popup_root_surface, get_popup_toplevel_coords,
+    },
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
+    },
+    utils::{Logical, Rectangle, Serial},
+    wayland::{
+        compositor::with_states,
+        shell::xdg::{
+            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            XdgToplevelSurfaceData,
+        },
+    },
+};
+
+use crate::state::WayrState;
+
+impl XdgShellHandler for WayrState {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg_shell_state
+    }
+
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // Plan §2.3: a panel is always the usable output size so the 3D↔2D handoff
+        // needs no resize. The initial configure is sent on the first commit.
+        let size = self.usable_area().map(|r| r.size);
+        surface.with_pending_state(|state| {
+            state.size = size;
+            state.states.set(xdg_toplevel::State::Maximized);
+        });
+
+        tracing::debug!(?size, "new toplevel");
+        let window = Window::new_wayland_window(surface);
+        self.space.map_element(window.clone(), (0, 0), true);
+        self.focus_window(Some(&window));
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        let next = self
+            .space
+            .elements()
+            .rev()
+            .find(|w| w.toplevel().is_some_and(|t| t != &surface))
+            .cloned();
+        self.focus_window(next.as_ref());
+    }
+
+    fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
+        self.unconstrain_popup(&surface);
+        if let Err(err) = self.popups.track_popup(PopupKind::Xdg(surface)) {
+            tracing::warn!(?err, "failed to track popup");
+        }
+    }
+
+    fn reposition_request(
+        &mut self,
+        surface: PopupSurface,
+        positioner: PositionerState,
+        token: u32,
+    ) {
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+            state.positioner = positioner;
+        });
+        self.unconstrain_popup(&surface);
+        surface.send_repositioned(token);
+    }
+
+    fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+        // Popup grabs (menus that close on outside click) come later.
+    }
+}
+delegate_xdg_shell!(WayrState);
+
+impl WayrState {
+    /// The area a panel occupies in 2D: the output minus exclusive zones (Waybar, M6).
+    pub fn usable_area(&self) -> Option<Rectangle<i32, Logical>> {
+        let output = self.space.outputs().next()?;
+        self.space.output_geometry(output)
+    }
+
+    /// Reconfigure every toplevel to the current usable area (e.g. after an output resize).
+    pub fn reconfigure_windows(&mut self) {
+        let Some(size) = self.usable_area().map(|r| r.size) else {
+            return;
+        };
+        for window in self.space.elements() {
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.with_pending_state(|state| state.size = Some(size));
+                if toplevel.is_initial_configure_sent() {
+                    toplevel.send_pending_configure();
+                }
+            }
+        }
+    }
+
+    /// Raise a window, give it keyboard focus, and mark it activated (others deactivated).
+    pub fn focus_window(&mut self, window: Option<&Window>) {
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        if let Some(window) = window {
+            self.space.raise_element(window, true);
+        }
+        for w in self.space.elements() {
+            let active = Some(w) == window;
+            w.set_activated(active);
+            if let Some(t) = w.toplevel()
+                && t.is_initial_configure_sent()
+            {
+                t.send_pending_configure();
+            }
+        }
+        let surface = window
+            .and_then(|w| w.toplevel())
+            .map(|t| t.wl_surface().clone());
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, surface, serial);
+        }
+    }
+
+    fn unconstrain_popup(&self, popup: &PopupSurface) {
+        let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
+            return;
+        };
+        let Some(window) = self
+            .space
+            .elements()
+            .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &root))
+        else {
+            return;
+        };
+        let Some(output_geo) = self.usable_area() else {
+            return;
+        };
+        let window_geo = self.space.element_geometry(window).unwrap_or_default();
+
+        // Target rectangle in the popup parent's coordinate space.
+        let mut target = output_geo;
+        target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
+        target.loc -= window_geo.loc;
+
+        popup.with_pending_state(|state| {
+            state.geometry = state.positioner.get_unconstrained_geometry(target);
+        });
+    }
+}
+
+/// Send initial configures for toplevels and popups on their first commit.
+pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: &WlSurface) {
+    if let Some(window) = space
+        .elements()
+        .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface))
+    {
+        let initial_configure_sent = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .map(|d| d.lock().unwrap().initial_configure_sent)
+                .unwrap_or(true)
+        });
+        if !initial_configure_sent && let Some(t) = window.toplevel() {
+            t.send_configure();
+        }
+    }
+
+    popups.commit(surface);
+    if let Some(PopupKind::Xdg(popup)) = popups.find_popup(surface)
+        && !popup.is_initial_configure_sent()
+    {
+        // NOTE: initial configure can't fail for a freshly committed popup.
+        popup.send_configure().expect("initial popup configure");
+    }
+}

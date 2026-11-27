@@ -69,6 +69,7 @@
             glslang # glslangValidator for GLSL ES shaders
             drm_info # planes / formats / modifiers for scanout debugging
             mesa-demos # eglinfo / es2gears
+            openssl # TLS cert for scripts/dev-remote.sh (weston RDP)
           ];
 
           buildInputs = runtimeLibs;
