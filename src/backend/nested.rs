@@ -60,7 +60,7 @@ use smithay_client_toolkit::{
     output::{OutputHandler, OutputState},
     reexports::{
         client::{
-            Connection, EventQueue, Proxy, QueueHandle,
+            Connection, Dispatch, EventQueue, Proxy, QueueHandle,
             backend::{ObjectId, WaylandError},
             globals::registry_queue_init,
             protocol::{
@@ -74,6 +74,10 @@ use smithay_client_toolkit::{
             },
         },
         protocols::wp::{
+            keyboard_shortcuts_inhibit::zv1::client::{
+                zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+                zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1},
+            },
             linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1},
             pointer_constraints::zv1::client::{
                 zwp_confined_pointer_v1, zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
@@ -85,7 +89,7 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
+        keyboard::{KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers},
         pointer::{AxisScroll, PointerEvent, PointerEventKind, PointerHandler},
         pointer_constraints::{PointerConstraintsHandler, PointerConstraintsState},
         relative_pointer::{RelativeMotionEvent, RelativePointerHandler, RelativePointerState},
@@ -147,6 +151,8 @@ enum HostEvent {
         dy: f64,
     },
     PointerLocked(bool),
+    Modifiers(crate::input::HostModifiers),
+    Keymap(String),
 }
 
 /// sctk dispatch state for the host connection.
@@ -164,6 +170,9 @@ pub struct HostState {
     relative_pointer: Option<zwp_relative_pointer_v1::ZwpRelativePointerV1>,
     constraints: PointerConstraintsState,
     locked_pointer: Option<zwp_locked_pointer_v1::ZwpLockedPointerV1>,
+    seat: Option<WlSeat>,
+    shortcuts_inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    shortcuts_inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
     /// (fourcc, modifier) pairs the host accepts.
     host_formats: Vec<(u32, u64)>,
     /// Raw keycodes currently held, released into wAyR if the host takes keyboard focus away.
@@ -238,6 +247,36 @@ impl NestedData {
         self.flush();
     }
 
+    /// While active (and the host honours it), the host forwards its own shortcuts to us
+    /// whenever our window has keyboard focus. Used only in Insert mode so the host's
+    /// shortcuts keep working while navigating.
+    pub fn set_shortcuts_inhibit(&mut self, inhibit: bool) {
+        if inhibit && std::env::var_os("WAYR_NO_SHORTCUTS_INHIBIT").is_some() {
+            tracing::debug!("shortcuts inhibit disabled by WAYR_NO_SHORTCUTS_INHIBIT");
+            return;
+        }
+        if inhibit {
+            if self.host.shortcuts_inhibitor.is_some() {
+                return;
+            }
+            let (Some(manager), Some(seat)) =
+                (&self.host.shortcuts_inhibit_manager, &self.host.seat)
+            else {
+                tracing::warn!(
+                    manager = self.host.shortcuts_inhibit_manager.is_some(),
+                    seat = self.host.seat.is_some(),
+                    "cannot inhibit host shortcuts"
+                );
+                return;
+            };
+            let inhibitor = manager.inhibit_shortcuts(self.window.wl_surface(), seat, &self.qh, ());
+            self.host.shortcuts_inhibitor = Some(inhibitor);
+        } else if let Some(inhibitor) = self.host.shortcuts_inhibitor.take() {
+            inhibitor.destroy();
+        }
+        self.flush();
+    }
+
     pub fn flush(&self) {
         if let Err(err) = self.conn.flush() {
             tracing::warn!(?err, "failed to flush host connection");
@@ -275,6 +314,9 @@ pub fn init(
         relative_pointer: None,
         constraints: PointerConstraintsState::bind(&globals, &qh),
         locked_pointer: None,
+        seat: None,
+        shortcuts_inhibit_manager: globals.bind(&qh, 1..=1, ()).ok(),
+        shortcuts_inhibitor: None,
         host_formats: Vec::new(),
         pressed_keys: HashSet::new(),
         events: Vec::new(),
@@ -592,6 +634,8 @@ fn handle_host_event(state: &mut WayrState, event: HostEvent) {
         } => state.handle_pointer_button(button, button_state, time),
         HostEvent::PointerAxis(frame) => state.handle_pointer_axis(frame),
         HostEvent::RelativeMotion { dx, dy } => state.handle_relative_motion(dx, dy),
+        HostEvent::Modifiers(mods) => state.sync_host_modifiers(mods),
+        HostEvent::Keymap(keymap) => state.set_keymap(keymap),
         HostEvent::PointerLocked(locked) => {
             tracing::debug!(locked, "host pointer lock");
             state.pointer_locked = locked;
@@ -1119,7 +1163,9 @@ impl SeatHandler for HostState {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
     }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        self.seat.get_or_insert(seat);
+    }
     fn new_capability(
         &mut self,
         _: &Connection,
@@ -1127,6 +1173,11 @@ impl SeatHandler for HostState {
         seat: WlSeat,
         capability: Capability,
     ) {
+        // sctk doesn't call new_seat for seats that existed at startup; the keyboard's seat
+        // is the one keyboard-shortcuts-inhibit needs.
+        if capability == Capability::Keyboard {
+            self.seat = Some(seat.clone());
+        }
         match capability {
             Capability::Keyboard if self.keyboard.is_none() => {
                 match self.seat_state.get_keyboard(qh, &seat, None) {
@@ -1239,16 +1290,38 @@ impl KeyboardHandler for HostState {
             time: event.time,
         });
     }
+    fn update_keymap(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        keymap: Keymap<'_>,
+    ) {
+        // Raw keycodes only mean something relative to the host's keymap (layouts,
+        // virtual keyboards), so wAyR's seat uses the same one.
+        self.events.push(HostEvent::Keymap(keymap.as_string()));
+    }
+
     fn update_modifiers(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
         _: u32,
-        _: Modifiers,
+        modifiers: Modifiers,
         _: u32,
     ) {
-        // wAyR derives modifiers from raw key events with its own xkb state.
+        tracing::debug!(?modifiers, "host modifiers");
+        // wAyR keeps its own xkb state from raw key events, but hosts may swallow modifier
+        // key presses (e.g. a dwl-style compositor's mod key) while still reporting the
+        // modifier state. wAyR reconciles the two (WayrState::sync_host_modifiers).
+        self.events
+            .push(HostEvent::Modifiers(crate::input::HostModifiers {
+                shift: modifiers.shift,
+                ctrl: modifiers.ctrl,
+                alt: modifiers.alt,
+                logo: modifiers.logo,
+            }));
     }
 }
 
@@ -1427,6 +1500,40 @@ impl PointerConstraintsHandler for HostState {
         _: &WlPointer,
     ) {
         self.events.push(HostEvent::PointerLocked(false));
+    }
+}
+
+impl Dispatch<ZwpKeyboardShortcutsInhibitManagerV1, ()> for HostState {
+    fn event(
+        _: &mut Self,
+        _: &ZwpKeyboardShortcutsInhibitManagerV1,
+        _: <ZwpKeyboardShortcutsInhibitManagerV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // No events.
+    }
+}
+
+impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for HostState {
+    fn event(
+        _: &mut Self,
+        _: &ZwpKeyboardShortcutsInhibitorV1,
+        event: zwp_keyboard_shortcuts_inhibitor_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_keyboard_shortcuts_inhibitor_v1::Event::Active => {
+                tracing::info!("host shortcuts inhibited (keys pass through to wAyR)")
+            }
+            zwp_keyboard_shortcuts_inhibitor_v1::Event::Inactive => {
+                tracing::info!("host shortcuts restored")
+            }
+            _ => {}
+        }
     }
 }
 

@@ -64,6 +64,11 @@ pub struct WayrState {
     /// Keys whose press reached a client; only their releases are forwarded.
     pub forwarded_keys: HashSet<u32>,
     pub last_tick: Instant,
+    /// Raw keys the backend reported as held (evdev codes).
+    pub host_held_keys: HashSet<u32>,
+    /// Modifier presses we synthesized because the host reported the modifier without
+    /// sending its key event.
+    pub synthetic_modifiers: HashSet<u32>,
     /// Insert: the host pointer currently projects onto the focused panel.
     pub insert_pointer_on_panel: bool,
     /// Insert: time of the last left click off the focused panel (double-click exits).
@@ -129,6 +134,8 @@ impl WayrState {
             held_keys: HashSet::new(),
             forwarded_keys: HashSet::new(),
             last_tick: Instant::now(),
+            host_held_keys: HashSet::new(),
+            synthetic_modifiers: HashSet::new(),
             insert_pointer_on_panel: false,
             last_empty_click: None,
             compositor_state,

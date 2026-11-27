@@ -19,7 +19,7 @@ use smithay::{
     backend::input::{ButtonState, KeyState},
     desktop::WindowSurfaceType,
     input::{
-        keyboard::{FilterResult, Keycode},
+        keyboard::{FilterResult, Keycode, Keysym},
         pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
@@ -30,13 +30,12 @@ use crate::{
     state::WayrState,
 };
 
-/// evdev key codes (layout-independent: WASD is a position on the keyboard).
+/// Movement keys are evdev codes: a position on the keyboard, whatever the layout.
+/// Command keys (Insert, Escape) are matched by keysym, like compositor bindings.
 mod key {
-    pub const ESC: u32 = 1;
     pub const Q: u32 = 16;
     pub const W: u32 = 17;
     pub const E: u32 = 18;
-    pub const I: u32 = 23;
     pub const A: u32 = 30;
     pub const S: u32 = 31;
     pub const D: u32 = 32;
@@ -45,10 +44,20 @@ mod key {
     pub const MOVEMENT: [u32; 8] = [W, A, S, D, Q, E, LEFT_SHIFT, RIGHT_SHIFT];
 }
 
+/// Modifier state as reported by a host compositor (nested backend).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HostModifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub logo: bool,
+}
+
 const BTN_LEFT: u32 = 0x110;
 /// Max interval between the two clicks of a double click.
 const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 
+#[derive(Debug)]
 enum KeyAction {
     Forward,
     Intercept,
@@ -58,8 +67,51 @@ enum KeyAction {
 }
 
 impl WayrState {
+    /// Use the host's keymap for our seat (clients get the user's layout).
+    pub fn set_keymap(&mut self, keymap: String) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        match keyboard.set_keymap_from_string(self, keymap) {
+            Ok(()) => tracing::info!("keymap updated from host"),
+            Err(err) => tracing::warn!(?err, "host keymap rejected; keeping the default"),
+        }
+    }
+
+    /// Reconcile our modifier keys with the host's reported modifier state: synthesize a
+    /// press for a modifier the host says is held but whose key never reached us, and its
+    /// release when the host drops it.
+    pub fn sync_host_modifiers(&mut self, mods: HostModifiers) {
+        // (active, synthesized code, codes that count as "really held")
+        let table = [
+            (mods.shift, 42, [42, 54]),
+            (mods.ctrl, 29, [29, 97]),
+            (mods.alt, 56, [56, 100]),
+            (mods.logo, 125, [125, 126]),
+        ];
+        for (active, code, real) in table {
+            let held = real.iter().any(|c| self.host_held_keys.contains(c));
+            let synthetic = self.synthetic_modifiers.contains(&code);
+            let time = self.elapsed_ms();
+            if active && !held && !synthetic {
+                tracing::debug!(code, "synthesizing modifier press reported by host");
+                self.synthetic_modifiers.insert(code);
+                self.handle_key(Keycode::new(code + 8), KeyState::Pressed, time);
+            } else if !active && synthetic {
+                self.synthetic_modifiers.remove(&code);
+                self.handle_key(Keycode::new(code + 8), KeyState::Released, time);
+            }
+        }
+    }
+
     pub fn handle_key(&mut self, keycode: Keycode, key_state: KeyState, time: u32) {
         let serial = SERIAL_COUNTER.next_serial();
+        let raw = keycode.raw() - 8;
+        if key_state == KeyState::Pressed {
+            self.host_held_keys.insert(raw);
+        } else {
+            self.host_held_keys.remove(&raw);
+        }
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -73,8 +125,18 @@ impl WayrState {
             key_state,
             serial,
             time,
-            |state, modifiers, _keysym| {
-                action = state.classify_key(code, pressed, modifiers.alt);
+            |state, modifiers, keysym| {
+                // Layout's Latin symbol if it has one (so `I` works on non-Latin layouts).
+                let sym = keysym.raw_latin_sym_or_raw_current_sym();
+                action = state.classify_key(code, sym, pressed, modifiers.alt);
+                tracing::debug!(
+                    code,
+                    pressed,
+                    alt = modifiers.alt,
+                    mode = ?state.input_mode,
+                    action = ?action,
+                    "key"
+                );
                 match action {
                     KeyAction::Forward => FilterResult::Forward,
                     _ => FilterResult::Intercept(()),
@@ -94,7 +156,14 @@ impl WayrState {
         }
     }
 
-    fn classify_key(&mut self, code: u32, pressed: bool, alt: bool) -> KeyAction {
+    fn classify_key(
+        &mut self,
+        code: u32,
+        sym: Option<Keysym>,
+        pressed: bool,
+        alt: bool,
+    ) -> KeyAction {
+        let is_i = matches!(sym, Some(Keysym::i | Keysym::I));
         if !pressed {
             self.held_keys.remove(&code);
             return if self.forwarded_keys.remove(&code) {
@@ -107,15 +176,15 @@ impl WayrState {
         let action = match (self.view, self.input_mode) {
             (ViewMode::Desktop2D, _) => KeyAction::Forward,
             (ViewMode::Space3D, InputMode::Insert) => {
-                if code == key::I && alt {
+                if is_i && alt {
                     KeyAction::LeaveInsert
                 } else {
                     KeyAction::Forward
                 }
             }
             (ViewMode::Space3D, InputMode::Navigate) => match code {
-                key::I if self.focused.is_some() => KeyAction::EnterInsert,
-                key::ESC => KeyAction::ReleaseLock,
+                _ if is_i && self.focused.is_some() => KeyAction::EnterInsert,
+                _ if sym == Some(Keysym::Escape) => KeyAction::ReleaseLock,
                 c if key::MOVEMENT.contains(&c) => {
                     self.held_keys.insert(c);
                     KeyAction::Intercept
@@ -151,8 +220,10 @@ impl WayrState {
             InputMode::Insert => {
                 // Free the host pointer; it now points at the focused panel.
                 self.set_pointer_lock(false);
+                self.backend.set_shortcuts_inhibit(true);
             }
             InputMode::Navigate => {
+                self.backend.set_shortcuts_inhibit(false);
                 self.pointer_lock_wanted = true;
                 self.set_pointer_lock(true);
                 // Clients lose the pointer while navigating.

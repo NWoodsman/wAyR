@@ -23,6 +23,13 @@ impl Backend {
         }
     }
 
+    /// Ask the host to pass its own keyboard shortcuts through to us (Insert mode).
+    pub fn set_shortcuts_inhibit(&mut self, inhibit: bool) {
+        match self {
+            Backend::Nested(data) => data.set_shortcuts_inhibit(inhibit),
+        }
+    }
+
     /// Flush outgoing requests to the host/display (called once per event-loop iteration).
     pub fn flush(&self) {
         match self {

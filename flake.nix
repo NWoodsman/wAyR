@@ -74,12 +74,13 @@
           LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
           RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
           RUST_BACKTRACE = "1";
-          RUST_LOG = "info";
 
           shellHook = ''
             export XCURSOR_PATH="${pkgs.adwaita-icon-theme}/share/icons''${XCURSOR_PATH:+:$XCURSOR_PATH}"
             export XCURSOR_THEME="''${XCURSOR_THEME:-Adwaita}"
             export XCURSOR_SIZE="''${XCURSOR_SIZE:-24}"
+            # Default only: don't clobber a RUST_LOG passed in (e.g. through waypipe/ssh).
+            export RUST_LOG="''${RUST_LOG:-info}"
             echo "wAyR dev shell — $(rustc --version)"
           '';
         };
