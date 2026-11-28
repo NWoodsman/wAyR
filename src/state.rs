@@ -113,6 +113,10 @@ pub struct WayrState {
     pub keyboard_layer: Option<smithay::desktop::LayerSurface>,
     /// To notice exclusive-zone changes.
     pub last_usable_area: Option<smithay::utils::Rectangle<i32, Logical>>,
+    /// Surfaces with an active idle inhibitor.
+    pub idle_inhibitors: Vec<WlSurface>,
+    pub foreign_toplevels: crate::protocols::foreign_toplevel::ForeignToplevelState,
+    pub workspaces: crate::protocols::workspace::WorkspaceState,
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
     pub dmabuf_global: Option<DmabufGlobal>,
@@ -137,6 +141,9 @@ impl WayrState {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
+        let foreign_toplevels = crate::protocols::foreign_toplevel::ForeignToplevelState::new(&dh);
+        let workspaces = crate::protocols::workspace::WorkspaceState::new(&dh);
         let layer_shell_state =
             smithay::wayland::shell::wlr_layer::WlrLayerShellState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
@@ -192,6 +199,9 @@ impl WayrState {
             layer_shell_state,
             keyboard_layer: None,
             last_usable_area: None,
+            idle_inhibitors: Vec::new(),
+            foreign_toplevels,
+            workspaces,
             shm_state,
             dmabuf_state,
             dmabuf_global: None,
@@ -214,8 +224,14 @@ impl WayrState {
         if let Some(hit) = self.layer_surface_under(pos, &[Layer::Overlay, Layer::Top]) {
             return Some(hit);
         }
+        // Windows only take input inside the usable area: a client's invisible resize
+        // borders (foot's CSD) reach outside it, over a bottom-layer bar like Waybar.
+        let in_area = self
+            .usable_area()
+            .is_some_and(|area| area.to_f64().contains(pos));
         // In 2D only the shown window is there (the others share its position).
         let under = match &self.desktop_window {
+            _ if !in_area => None,
             Some(w) => self
                 .space
                 .element_location(w)

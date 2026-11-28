@@ -1,11 +1,14 @@
-//! Headless key injection with a real US keymap (zwp_virtual_keyboard_v1), for testing
-//! wAyR's shortcuts. Unlike wtype, keys arrive at their real evdev positions and the
-//! modifiers are real modifier keys, so they match a physical keyboard.
+//! Headless input injection for testing wAyR: a virtual keyboard with a real US keymap
+//! (zwp_virtual_keyboard_v1) and a virtual pointer (zwlr_virtual_pointer_v1, e.g. sway).
+//! Unlike wtype, keys arrive at their real evdev positions and the modifiers are real
+//! modifier keys; unlike wlrctl, the pointer stays alive for the whole sequence, so the
+//! host's seat keeps its pointer capability.
 //!
-//!   WAYLAND_DISPLAY=<host> cargo run --example keys -- alt+f sleep:1500 ctrl+shift+2 right:800
+//!   WAYLAND_DISPLAY=<host> cargo run --example keys -- alt+f sleep:1500 click:38,15
 //!
 //! Steps: `mod+...+key` taps a combo, `key:MS` holds a key for MS milliseconds,
-//! `sleep:MS` waits. Modifiers: shift, ctrl, alt, super.
+//! `sleep:MS` waits, `move:X,Y` moves the pointer to output pixel X,Y (absolute),
+//! `click:X,Y` moves there and left-clicks. Modifiers: shift, ctrl, alt, super.
 
 use std::{io::Write, os::fd::AsFd, time::Instant};
 
@@ -13,11 +16,15 @@ use smithay::input::keyboard::xkb;
 use smithay_client_toolkit::reexports::client::{
     Connection, Dispatch, QueueHandle,
     globals::{GlobalListContents, registry_queue_init},
-    protocol::{wl_registry, wl_seat},
+    protocol::{wl_pointer, wl_registry, wl_seat},
 };
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
     zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+};
+use wayland_protocols_wlr::virtual_pointer::v1::client::{
+    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
+    zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
 struct App;
@@ -32,6 +39,18 @@ fn main() {
         .bind(&qh, 1..=1, ())
         .expect("virtual keyboard manager");
     let vk = manager.create_virtual_keyboard(&seat, &qh, ());
+    // Optional: only needed for pointer steps (sway/wlroots hosts).
+    let pointer: Option<ZwlrVirtualPointerV1> = globals
+        .bind::<ZwlrVirtualPointerManagerV1, _, _>(&qh, 1..=1, ())
+        .ok()
+        .map(|m| m.create_virtual_pointer(Some(&seat), &qh, ()));
+    let extent = std::env::var("KEYS_EXTENT")
+        .ok()
+        .and_then(|e| {
+            let (w, h) = e.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((1280u32, 720u32));
 
     let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
     let keymap =
@@ -54,6 +73,27 @@ fn main() {
     for step in &steps {
         if let Some(ms) = step.strip_prefix("sleep:") {
             sleep(ms);
+        } else if let Some(at) = step
+            .strip_prefix("move:")
+            .or_else(|| step.strip_prefix("click:"))
+        {
+            let p = pointer
+                .as_ref()
+                .expect("host has no zwlr_virtual_pointer_manager_v1");
+            let (x, y) = at.split_once(',').expect("X,Y");
+            let (x, y): (u32, u32) = (x.parse().expect("X"), y.parse().expect("Y"));
+            let time = kb.start.elapsed().as_millis() as u32;
+            p.motion_absolute(time, x, y, extent.0, extent.1);
+            p.frame();
+            if step.starts_with("click:") {
+                queue.roundtrip(&mut App).expect("roundtrip");
+                sleep("100");
+                const BTN_LEFT: u32 = 0x110;
+                p.button(time, BTN_LEFT, wl_pointer::ButtonState::Pressed);
+                p.frame();
+                p.button(time + 50, BTN_LEFT, wl_pointer::ButtonState::Released);
+                p.frame();
+            }
         } else if let Some((name, ms)) = step.split_once(':') {
             let code = key_code(name);
             kb.key(code, true);
@@ -179,6 +219,8 @@ macro_rules! ignore_events {
 }
 ignore_events!(
     wl_seat::WlSeat,
+    ZwlrVirtualPointerManagerV1,
+    ZwlrVirtualPointerV1,
     ZwpVirtualKeyboardManagerV1,
     ZwpVirtualKeyboardV1
 );

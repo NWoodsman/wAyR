@@ -64,10 +64,54 @@ cargo run -- --spawn foot
 `scripts/dev-remote.sh` serves a fixed-size weston desktop over RDP (no live resize; see
 the script header). Useful when waypipe isn't available on the client.
 
-## Headless smoke test (no display at all)
+## Headless tests (no display at all)
+
+Headless **sway** is the most useful host: it supports virtual keyboards and pointers, so
+shortcuts and clicks can be scripted, and `grim` captures the right way up.
 
 ```sh
-weston --backend=headless --renderer=gl --socket=wayr-test --width=1280 --height=720 &
+nix shell nixpkgs#sway nixpkgs#grim
+export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+export XDG_STATE_HOME=$(mktemp -d)        # keep test rostrums out of ~/.local/state
+sway -c /dev/null &                        # prints nothing; find its socket in $XDG_RUNTIME_DIR
+export WAYLAND_DISPLAY=wayland-N
+cargo run -- --spawn 'waybar & foot' &
+cargo run --example keys -- move:640,400 alt+f sleep:1200 click:38,15 sleep:1500
+grim shot.png
+```
+
+- `examples/keys.rs` injects input with a **real US keymap** (zwp_virtual_keyboard_v1) and a
+  virtual pointer (zwlr_virtual_pointer_v1). Steps: `ctrl+shift+2`, `right:800` (hold),
+  `sleep:500`, `move:X,Y`, `click:X,Y`. Run all pointer steps in **one** invocation: the
+  pointer exists only while it runs, and the host seat loses its pointer when it exits.
+- Don't use `wtype` (its synthetic keymap has no real modifiers, and keys arrive at
+  made-up positions) or `wlrctl` (a new pointer per command never reaches wAyR).
+- `WLR_RENDERER=pixman` makes wAyR present via wl_shm; `WLR_RENDERER=gles2
+  WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128` exercises the dmabuf path instead.
+- Seed a rostrum layout with a state file: `echo "1 0 1.6 0 0 0 row" >
+  $XDG_STATE_HOME/wayr/rostrums`.
+
+Weston also works as a host for rendering checks, but has no virtual input:
+
+```sh
+weston --backend=headless --renderer=pixman --socket=wayr-test --width=1280 --height=720 --debug &
 WAYLAND_DISPLAY=wayr-test cargo run -- --spawn foot &
-WAYLAND_DISPLAY=wayr-test weston-screenshooter   # needs weston --debug; image is flipped
+WAYLAND_DISPLAY=wayr-test weston-screenshooter   # image is flipped vertically
+```
+
+`--renderer=pixman` matters: the default headless renderer may be a no-op one that can't
+take screenshots. Screenshots also wait for a repaint, so keep something animating
+(`es2gears_wayland`) or the capture hangs.
+
+## Waybar
+
+wAyR speaks `ext/workspaces` (rostrums) and `wlr/taskbar`; the `sway/*` modules need
+sway's IPC and stay disabled. A minimal config:
+
+```json
+{ "position": "top",
+  "modules-left": ["ext/workspaces", "wlr/taskbar"],
+  "modules-right": ["idle_inhibitor", "clock"],
+  "ext/workspaces": { "format": "{name}", "on-click": "activate" },
+  "wlr/taskbar": { "format": "{title}", "on-click": "activate" } }
 ```

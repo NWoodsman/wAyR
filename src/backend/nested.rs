@@ -80,6 +80,10 @@ use smithay_client_toolkit::{
             },
         },
         protocols::wp::{
+            idle_inhibit::zv1::client::{
+                zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+                zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+            },
             keyboard_shortcuts_inhibit::zv1::client::{
                 zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
                 zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1},
@@ -193,6 +197,8 @@ pub struct HostState {
     seat: Option<WlSeat>,
     shortcuts_inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     shortcuts_inhibitor: Option<ZwpKeyboardShortcutsInhibitorV1>,
+    idle_inhibit_manager: Option<ZwpIdleInhibitManagerV1>,
+    idle_inhibitor: Option<ZwpIdleInhibitorV1>,
     /// (fourcc, modifier) pairs the host accepts.
     host_formats: Vec<(u32, u64)>,
     /// Raw keycodes currently held, released into wAyR if the host takes keyboard focus away.
@@ -299,6 +305,24 @@ impl NestedData {
         self.flush();
     }
 
+    /// Keep the host from idling (screen blank, lock) while a client inhibits idle.
+    pub fn set_idle_inhibit(&mut self, inhibit: bool) {
+        if inhibit {
+            if self.host.idle_inhibitor.is_some() {
+                return;
+            }
+            let Some(manager) = &self.host.idle_inhibit_manager else {
+                tracing::debug!("host has no idle-inhibit");
+                return;
+            };
+            let inhibitor = manager.create_inhibitor(self.window.wl_surface(), &self.qh, ());
+            self.host.idle_inhibitor = Some(inhibitor);
+        } else if let Some(inhibitor) = self.host.idle_inhibitor.take() {
+            inhibitor.destroy();
+        }
+        self.flush();
+    }
+
     pub fn flush(&self) {
         if let Err(err) = self.conn.flush() {
             tracing::warn!(?err, "failed to flush host connection");
@@ -339,6 +363,8 @@ pub fn init(
         seat: None,
         shortcuts_inhibit_manager: globals.bind(&qh, 1..=1, ()).ok(),
         shortcuts_inhibitor: None,
+        idle_inhibit_manager: globals.bind(&qh, 1..=1, ()).ok(),
+        idle_inhibitor: None,
         host_formats: Vec::new(),
         pressed_keys: HashSet::new(),
         events: Vec::new(),
@@ -1703,6 +1729,32 @@ impl PointerConstraintsHandler for HostState {
         _: &WlPointer,
     ) {
         self.events.push(HostEvent::PointerLocked(false));
+    }
+}
+
+impl Dispatch<ZwpIdleInhibitManagerV1, ()> for HostState {
+    fn event(
+        _: &mut Self,
+        _: &ZwpIdleInhibitManagerV1,
+        _: <ZwpIdleInhibitManagerV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // No events.
+    }
+}
+
+impl Dispatch<ZwpIdleInhibitorV1, ()> for HostState {
+    fn event(
+        _: &mut Self,
+        _: &ZwpIdleInhibitorV1,
+        _: <ZwpIdleInhibitorV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // No events.
     }
 }
 

@@ -16,5 +16,6 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 xcursor = "0.3"
 
 [dev-dependencies]
-# examples/keys.rs: virtual keyboard for headless shortcut tests.
+# examples/keys.rs: virtual keyboard and pointer for headless input tests.
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }

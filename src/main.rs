@@ -4,6 +4,7 @@ mod desktop2d;
 mod handlers;
 mod input;
 mod layout;
+mod protocols;
 mod render;
 mod rostrum;
 mod scene;
@@ -58,6 +59,8 @@ fn main() -> Result<()> {
     event_loop.run(None, &mut state, |state| {
         state.space.refresh();
         state.popups.cleanup();
+        state.refresh_foreign_toplevels();
+        state.refresh_workspaces();
         state.backend.flush();
         if let Err(err) = state.display_handle.flush_clients() {
             tracing::warn!(?err, "flush_clients failed");

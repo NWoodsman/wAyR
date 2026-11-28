@@ -30,6 +30,13 @@ impl Backend {
         }
     }
 
+    /// A client asked to keep the system awake (video, presentations).
+    pub fn set_idle_inhibit(&mut self, inhibit: bool) {
+        match self {
+            Backend::Nested(data) => data.set_idle_inhibit(inhibit),
+        }
+    }
+
     /// Flush outgoing requests to the host/display (called once per event-loop iteration).
     pub fn flush(&self) {
         match self {

@@ -99,3 +99,34 @@ impl DmabufHandler for WayrState {
     }
 }
 delegate_dmabuf!(WayrState);
+
+/// Idle inhibit (Waybar's idle_inhibitor, video players): while any surface inhibits, the
+/// nested backend asks the host not to idle. (On DRM, M8 will feed this into our own idle.)
+impl smithay::wayland::idle_inhibit::IdleInhibitHandler for WayrState {
+    fn inhibit(
+        &mut self,
+        surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) {
+        self.idle_inhibitors.push(surface);
+        self.sync_idle_inhibit();
+    }
+
+    fn uninhibit(
+        &mut self,
+        surface: smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) {
+        self.idle_inhibitors.retain(|s| s != &surface);
+        self.sync_idle_inhibit();
+    }
+}
+smithay::delegate_idle_inhibit!(WayrState);
+
+impl WayrState {
+    fn sync_idle_inhibit(&mut self) {
+        use smithay::reexports::wayland_server::Resource;
+        self.idle_inhibitors.retain(|s| s.is_alive());
+        let inhibit = !self.idle_inhibitors.is_empty();
+        tracing::info!(inhibit, "idle inhibit");
+        self.backend.set_idle_inhibit(inhibit);
+    }
+}
