@@ -59,6 +59,9 @@ pub struct WayrState {
     pub panels: Vec<Window>,
     /// Something visible changed since the last presented 3D frame.
     pub scene_dirty: bool,
+    /// Panels outside the view: suspended, left the output, watchdog-only frame callbacks.
+    pub hidden: HashSet<Window>,
+    pub last_watchdog_ms: u32,
     pub input_mode: InputMode,
     /// The panel with the orange (blue in Insert) border; owns keyboard focus.
     pub focused: Option<Window>,
@@ -135,6 +138,8 @@ impl WayrState {
             camera: Camera::home(),
             panels: Vec::new(),
             scene_dirty: true,
+            hidden: HashSet::new(),
+            last_watchdog_ms: 0,
             input_mode: InputMode::Navigate,
             focused: None,
             pointer_lock_wanted: false,

@@ -673,6 +673,7 @@ fn render(state: &mut WayrState, force_commit: bool) {
     let time = state.elapsed_ms();
     let space3d = state.view == ViewMode::Space3D;
     state.tick(); // held movement keys -> camera motion -> scene_dirty
+    state.update_visibility();
     {
         let Backend::Nested(data) = &mut state.backend;
         if !data.configured || (data.frame_pending && !force_commit) {
@@ -965,7 +966,9 @@ struct SceneInputs {
 
 impl SceneInputs {
     fn gather(state: &WayrState) -> Self {
-        let geoms = state.panel_geometry();
+        // Hidden panels are culled: no compositing, drawing, or aiming.
+        let mut geoms = state.panel_geometry();
+        geoms.retain(|(w, _)| !state.hidden.contains(w));
         let navigate = state.input_mode == InputMode::Navigate;
         let locked = navigate && state.pointer_locked;
 
@@ -1190,11 +1193,14 @@ fn schedule_idle_redraw(data: &mut NestedData) {
 }
 
 fn send_frame_callbacks(state: &mut WayrState, time: u32) {
+    let watchdog = state.watchdog_due(time);
     let Backend::Nested(data) = &state.backend;
     let output = data.output.clone();
     let time = Duration::from_millis(time as u64);
-    // Hidden-window throttling arrives in M2.
     for window in state.space.elements() {
+        if !watchdog && state.hidden.contains(window) {
+            continue;
+        }
         window.send_frame(&output, time, Some(Duration::ZERO), |_, _| {
             Some(output.clone())
         });

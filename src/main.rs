@@ -5,6 +5,7 @@ mod input;
 mod render;
 mod scene;
 mod state;
+mod visibility;
 
 use anyhow::Result;
 use clap::{Parser, ValueEnum};

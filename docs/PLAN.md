@@ -370,9 +370,9 @@ longer needed now that the winit backend is gone, and can be removed.
 
 | # | Milestone | Done when |
 |---|---|---|
-| **M0** | Minimal nested compositor: xdg-shell, seat, shm + dmabuf, 2D rendering, compositor-drawn cursor; nested SCTK backend usable over waypipe | `foot` runs inside it, follows host tile resizes |
-| **M1** | 3D pipeline: offscreen FBO, camera, panels as quads, equirect panorama | Windows float in front of a panorama |
-| **M2** | Space3D state: WASD + mouselook, reticle, picking, 1–2 px aim outline, frustum-culling visibility (hidden-window throttling) | Fly around, see the aimed panel outlined, off-screen clients throttle |
+| **M0** ✅ | Minimal nested compositor: xdg-shell, seat, shm + dmabuf, 2D rendering, compositor-drawn cursor; nested SCTK backend usable over waypipe | `foot` runs inside it, follows host tile resizes |
+| **M1** ✅ | 3D pipeline: offscreen FBO, camera, panels as quads, equirect panorama | Windows float in front of a panorama |
+| **M2** ✅ | Space3D state: WASD + mouselook, reticle, picking, 1–2 px aim outline, frustum-culling visibility (hidden-window throttling) | Fly around, see the aimed panel outlined, off-screen clients throttle |
 | **M3** | Rostrums: config seeding, `Ctrl+Shift+N` bind, `Alt+N` fly with tweens, window → `(digit, index)` assignment, state file | `Alt+N` flies smoothly, new windows land on the current rostrum |
 | **M4** | Layouts per rostrum: grid / radial / stack, animated cycling and reflow | Hotkey reflows a rostrum's panels |
 | **M5** | Desktop2D state: separate bindings, hotkey or click to enter, pull-to-frustum tween, 2D handoff and back, other panels suspended | Seamless in/out when nested, typing works in 2D |

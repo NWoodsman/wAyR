@@ -2,7 +2,7 @@
 //!
 //! World: right-handed, Y up, -Z forward, meters (docs/PLAN.md §1).
 
-use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec4};
 
 /// Which state the compositor is in (docs/PLAN.md §2.3, §2.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -201,6 +201,21 @@ impl PanelGeom {
     }
 
     /// World-space corners: top-left, top-right, bottom-right, bottom-left.
+    /// Whether any part of the panel may be in view. `margin` widens the side planes (NDC
+    /// fraction) so a panel resumes just before it scrolls in. Conservative: hidden only
+    /// when all four corners lie beyond the same clip plane.
+    pub fn in_frustum(&self, view_proj: Mat4, margin: f32) -> bool {
+        let clip = self.corners().map(|c| view_proj * c.extend(1.0));
+        let s = 1.0 + margin;
+        let beyond = |f: fn(Vec4, f32) -> bool| clip.iter().all(|&c| f(c, s));
+        !(beyond(|c, s| c.x < -s * c.w)
+            || beyond(|c, s| c.x > s * c.w)
+            || beyond(|c, s| c.y < -s * c.w)
+            || beyond(|c, s| c.y > s * c.w)
+            || beyond(|c, _| c.z < -c.w)
+            || beyond(|c, _| c.z > c.w))
+    }
+
     pub fn corners(&self) -> [Vec3; 4] {
         let m = self.model();
         [(-0.5, 0.5), (0.5, 0.5), (0.5, -0.5), (-0.5, -0.5)]
@@ -258,6 +273,41 @@ pub fn arc_layout(widths_m: &[f32], center: Vec3, radius: f32, gap: f32) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn panel_at(position: Vec3) -> PanelGeom {
+        PanelGeom {
+            pose: Pose {
+                position,
+                rotation: Quat::IDENTITY,
+            },
+            size_m: (1.6, 0.9),
+            size_px: (1600, 900),
+            origin_px: (0, 0),
+        }
+    }
+
+    #[test]
+    fn frustum_culling() {
+        let cam = Camera::home();
+        let vp = cam.view_projection(16.0 / 9.0);
+        let eye = cam.position;
+        assert!(panel_at(eye + Vec3::new(0.0, 0.0, -2.0)).in_frustum(vp, 0.0));
+        assert!(
+            !panel_at(eye + Vec3::new(0.0, 0.0, 2.0)).in_frustum(vp, 0.0),
+            "behind"
+        );
+        assert!(
+            !panel_at(eye + Vec3::new(-20.0, 0.0, -2.0)).in_frustum(vp, 0.0),
+            "far left"
+        );
+        // Straddling the right edge: still visible.
+        let edge = 2.0 * (cam.fov_y / 2.0).tan() * 16.0 / 9.0; // half-width at 2 m
+        assert!(panel_at(eye + Vec3::new(edge, 0.0, -2.0)).in_frustum(vp, 0.0));
+        // Just past the edge: hidden without margin, kept with it.
+        let past = panel_at(eye + Vec3::new(edge + 0.85, 0.0, -2.0));
+        assert!(!past.in_frustum(vp, 0.0));
+        assert!(past.in_frustum(vp, 0.15));
+    }
 
     #[test]
     fn single_panel_is_straight_ahead() {
