@@ -37,7 +37,8 @@ impl XdgShellHandler for WayrState {
 
         tracing::debug!(?size, "new toplevel");
         let window = Window::new_wayland_window(surface);
-        self.space.map_element(window.clone(), (0, 0), true);
+        let origin = self.usable_area().map(|r| r.loc).unwrap_or_default();
+        self.space.map_element(window.clone(), origin, true);
         self.panels.push(window.clone());
         // New windows join the current rostrum (the last one bound or flown to).
         self.window_rostrum
@@ -140,18 +141,35 @@ impl XdgShellHandler for WayrState {
 delegate_xdg_shell!(WayrState);
 
 impl WayrState {
-    /// The area a panel occupies in 2D: the output minus exclusive zones (Waybar, M6).
-    pub fn usable_area(&self) -> Option<Rectangle<i32, Logical>> {
+    /// The whole output in global coordinates: the 3D view and the host pointer's space.
+    pub fn output_area(&self) -> Option<Rectangle<i32, Logical>> {
         let output = self.space.outputs().next()?;
         self.space.output_geometry(output)
     }
 
-    /// Reconfigure every toplevel to the current usable area (e.g. after an output resize).
+    /// The area a window occupies in 2D: the output minus exclusive zones (Waybar). Every
+    /// window is this size, so the 3D↔2D handoff needs no resize.
+    pub fn usable_area(&self) -> Option<Rectangle<i32, Logical>> {
+        let output = self.space.outputs().next()?;
+        let geo = self.space.output_geometry(output)?;
+        let mut zone = smithay::desktop::layer_map_for_output(output).non_exclusive_zone();
+        zone.loc += geo.loc;
+        Some(zone)
+    }
+
+    /// Move and reconfigure every toplevel to the current usable area (output resize,
+    /// exclusive zone change).
     pub fn reconfigure_windows(&mut self) {
-        let Some(size) = self.usable_area().map(|r| r.size) else {
+        let Some(area) = self.usable_area() else {
             return;
         };
-        tracing::debug!(?size, "reconfiguring windows");
+        let size = area.size;
+        tracing::debug!(?area, "reconfiguring windows");
+        let windows: Vec<Window> = self.space.elements().cloned().collect();
+        // Re-mapping keeps the stacking order of `windows` (bottom to top).
+        for window in &windows {
+            self.space.map_element(window.clone(), area.loc, false);
+        }
         for window in self.space.elements() {
             if let Some(toplevel) = window.toplevel() {
                 toplevel.with_pending_state(|state| state.size = Some(size));

@@ -48,6 +48,7 @@ impl CompositorHandler for WayrState {
         }
 
         super::xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
+        self.layer_commit(surface);
     }
 }
 delegate_compositor!(WayrState);

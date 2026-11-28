@@ -55,6 +55,7 @@
             weston # weston-terminal etc. as test clients
             foot # lightweight test client
             waybar # HUD test client
+            rofi # Alt+Enter launcher (Wayland-native since 2.0)
             wev # inspect input reaching clients
             renderdoc
             apitrace # GL call capture

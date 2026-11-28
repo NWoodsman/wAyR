@@ -1,6 +1,7 @@
 //! Smithay protocol handlers for `WayrState`.
 
 mod compositor;
+mod layer_shell;
 mod xdg_shell;
 
 use std::os::fd::OwnedFd;

@@ -43,7 +43,7 @@ use smithay::{
             utils::{draw_render_elements, import_surface_tree},
         },
     },
-    desktop::{Space, Window, space::render_output},
+    desktop::{Space, Window, layer_map_for_output, space::render_output},
     input::{keyboard::Keycode, pointer::AxisFrame},
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -55,7 +55,7 @@ use smithay::{
         wayland_server::Display,
     },
     utils::{DeviceFd, Logical, Point, Rectangle, Transform},
-    wayland::dmabuf::DmabufFeedbackBuilder,
+    wayland::{dmabuf::DmabufFeedbackBuilder, shell::wlr_layer::Layer as WlrLayer},
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -624,6 +624,8 @@ fn handle_host_event(state: &mut WayrState, event: HostEvent) {
                 data.output
                     .change_current_state(Some(mode), None, None, None);
                 data.output.set_preferred(mode);
+                smithay::desktop::layer_map_for_output(&data.output).arrange();
+                state.last_usable_area = state.usable_area();
                 state.reconfigure_windows();
             }
             // A configure must be followed by a commit; force a full frame.
@@ -735,9 +737,23 @@ fn render(state: &mut WayrState, force_commit: bool) {
         Some(pos) => state.cursor.render_elements(&mut data.renderer, pos, 1.0),
         None => Vec::new(),
     };
-    // Desktop2D with a chosen window: draw just that window (with its popups) below the
-    // cursor, instead of the whole Space where every window shares the same position.
+    // Layer surfaces (Waybar, launchers): in 3D the overlay, top and bottom layers are a
+    // HUD over the scene (Waybar defaults to the bottom layer); a background layer
+    // (wallpaper) would cover the scene, so it only shows in 2D.
+    if inputs.is_some() {
+        cursor_elements.extend(layer_elements(
+            &mut data.renderer,
+            &data.output,
+            &[WlrLayer::Overlay, WlrLayer::Top, WlrLayer::Bottom],
+        ));
+    }
+    let hud = [WlrLayer::Overlay, WlrLayer::Top];
+    // Desktop2D with a chosen window: draw just that window (with its popups) between the
+    // layers, instead of the whole Space where every window shares the same position.
     let shown_2d = state.desktop_window.as_ref().filter(|_| inputs.is_none());
+    if shown_2d.is_some() {
+        cursor_elements.extend(layer_elements(&mut data.renderer, &data.output, &hud));
+    }
     if let Some(window) = shown_2d {
         let location =
             state.space.element_location(window).unwrap_or_default() - window.geometry().loc;
@@ -749,6 +765,11 @@ fn render(state: &mut WayrState, force_commit: bool) {
             location.to_physical_precise_round(1.0),
             Scale::from(1.0),
             1.0,
+        ));
+        cursor_elements.extend(layer_elements(
+            &mut data.renderer,
+            &data.output,
+            &[WlrLayer::Bottom, WlrLayer::Background],
         ));
     }
     let spaces: Vec<&Space<Window>> = if shown_2d.is_some() {
@@ -787,6 +808,10 @@ fn render(state: &mut WayrState, force_commit: bool) {
                     if let Err(err) = sync.wait() {
                         tracing::warn!(?err, "render sync interrupted");
                     }
+                    // This buffer now holds a 3D frame the 2D damage tracker never saw.
+                    // Forget its history so the next 2D frames redraw every buffer in full
+                    // (otherwise stale fly-in frames show through between cursor damage).
+                    data.damage_tracker = OutputDamageTracker::from_output(&data.output);
                     Some(vec![Rectangle::from_size(data.size.into())])
                 }
                 Err(err) => {
@@ -1214,6 +1239,33 @@ fn schedule_idle_redraw(data: &mut NestedData) {
     }
 }
 
+/// Render elements for the given layers of `output`, front to back.
+fn layer_elements(
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    layers: &[WlrLayer],
+) -> Vec<CursorRenderElement<GlesRenderer>> {
+    let map = layer_map_for_output(output);
+    let mut elements = Vec::new();
+    for &layer in layers {
+        for surface in map.layers_on(layer).rev() {
+            let Some(geo) = map.layer_geometry(surface) else {
+                continue;
+            };
+            elements.extend(AsRenderElements::<GlesRenderer>::render_elements::<
+                CursorRenderElement<GlesRenderer>,
+            >(
+                surface,
+                renderer,
+                geo.loc.to_physical_precise_round(1.0),
+                Scale::from(1.0),
+                1.0,
+            ));
+        }
+    }
+    elements
+}
+
 fn send_frame_callbacks(state: &mut WayrState, time: u32) {
     let watchdog = state.watchdog_due(time);
     let Backend::Nested(data) = &state.backend;
@@ -1224,6 +1276,16 @@ fn send_frame_callbacks(state: &mut WayrState, time: u32) {
             continue;
         }
         window.send_frame(&output, time, Some(Duration::ZERO), |_, _| {
+            Some(output.clone())
+        });
+    }
+    // Layers: everything in 2D; in 3D everything but the background is shown.
+    let space3d = state.view == ViewMode::Space3D;
+    for layer in layer_map_for_output(&output).layers() {
+        if space3d && layer.layer() == WlrLayer::Background {
+            continue;
+        }
+        layer.send_frame(&output, time, Some(Duration::ZERO), |_, _| {
             Some(output.clone())
         });
     }

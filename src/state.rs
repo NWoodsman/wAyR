@@ -108,6 +108,11 @@ pub struct WayrState {
     // Protocol state
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    pub layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
+    /// A layer surface (launcher) holding the keyboard exclusively.
+    pub keyboard_layer: Option<smithay::desktop::LayerSurface>,
+    /// To notice exclusive-zone changes.
+    pub last_usable_area: Option<smithay::utils::Rectangle<i32, Logical>>,
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
     pub dmabuf_global: Option<DmabufGlobal>,
@@ -132,6 +137,8 @@ impl WayrState {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let layer_shell_state =
+            smithay::wayland::shell::wlr_layer::WlrLayerShellState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let dmabuf_state = DmabufState::new();
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
@@ -182,6 +189,9 @@ impl WayrState {
             last_empty_click: None,
             compositor_state,
             xdg_shell_state,
+            layer_shell_state,
+            keyboard_layer: None,
+            last_usable_area: None,
             shm_state,
             dmabuf_state,
             dmabuf_global: None,
@@ -194,29 +204,56 @@ impl WayrState {
         })
     }
 
-    /// Topmost surface under `pos` (global logical coordinates) and that surface's origin.
+    /// Topmost surface under `pos` (global logical coordinates) in 2D and that surface's
+    /// origin: overlay and top layers, the window, then bottom and background layers.
     pub fn surface_under(
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        use smithay::wayland::shell::wlr_layer::Layer;
+        if let Some(hit) = self.layer_surface_under(pos, &[Layer::Overlay, Layer::Top]) {
+            return Some(hit);
+        }
         // In 2D only the shown window is there (the others share its position).
         let under = match &self.desktop_window {
             Some(w) => self
                 .space
                 .element_location(w)
-                .filter(|loc| w.bbox().contains((pos - loc.to_f64()).to_i32_round()))
+                .filter(|loc| {
+                    w.bbox_with_popups()
+                        .contains((pos - loc.to_f64()).to_i32_round())
+                })
                 .map(|loc| (w, loc)),
             None => self.space.element_under(pos),
         };
-        under.and_then(|(window, location)| {
-            window
-                .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
-                .map(|(s, p)| (s, (p + location).to_f64()))
+        under
+            .and_then(|(window, location)| {
+                window
+                    .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
+                    .map(|(s, p)| (s, (p + location).to_f64()))
+            })
+            .or_else(|| self.layer_surface_under(pos, &[Layer::Bottom, Layer::Background]))
+    }
+
+    /// The topmost surface of the given layers (front to back) under `pos` (global).
+    pub fn layer_surface_under(
+        &self,
+        pos: Point<f64, Logical>,
+        layers: &[smithay::wayland::shell::wlr_layer::Layer],
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let output = self.space.outputs().next()?;
+        let origin = self.space.output_geometry(output)?.loc;
+        let map = smithay::desktop::layer_map_for_output(output);
+        let local = pos - origin.to_f64();
+        layers.iter().find_map(|&layer| {
+            let surface = map.layer_under(layer, local)?;
+            let geo = map.layer_geometry(surface)?;
+            surface
+                .surface_under(local - geo.loc.to_f64(), WindowSurfaceType::ALL)
+                .map(|(s, p)| (s, (p + geo.loc + origin).to_f64()))
         })
     }
 
-    /// World placement of every mapped panel, in `self.panels` order. A panel shows the
-    /// window's surface tree without popups (its bbox: toplevel + subsurfaces).
     /// World placement of every mapped panel, as of the last `update_layout()`.
     pub fn panel_geometry(&self) -> Vec<(Window, PanelGeom)> {
         self.layout_cache.clone()
@@ -273,8 +310,9 @@ impl WayrState {
             .collect()
     }
 
+    /// The 3D view's aspect: the whole output (layers are a HUD over it).
     pub fn aspect(&self) -> f32 {
-        self.usable_area()
+        self.output_area()
             .map(|r| r.size.w as f32 / r.size.h.max(1) as f32)
             .unwrap_or(16.0 / 9.0)
     }
@@ -303,6 +341,12 @@ impl WayrState {
     pub fn spawn_terminal(&self) {
         let terminal = std::env::var("TERMINAL").unwrap_or_else(|_| "foot".into());
         self.spawn(&terminal);
+    }
+
+    /// Alt+Enter: an app launcher (`$WAYR_LAUNCHER`, else rofi).
+    pub fn spawn_launcher(&self) {
+        let launcher = std::env::var("WAYR_LAUNCHER").unwrap_or_else(|_| "rofi -show drun".into());
+        self.spawn(&launcher);
     }
 
     pub fn elapsed_ms(&self) -> u32 {

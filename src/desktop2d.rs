@@ -84,31 +84,36 @@ impl WayrState {
         tracing::info!("3D");
     }
 
-    /// The camera pose at which `window`'s usable-area rectangle fills the view exactly.
+    /// The camera pose at which `window` lands exactly where 2D draws it: its geometry at
+    /// the usable area (the output minus exclusive zones, e.g. below Waybar).
     fn framing_pose(&self, window: &Window) -> Option<Pose> {
         let geoms = self.panel_geometry();
         let (_, g) = geoms.iter().find(|(w, _)| w == window)?;
-        let area = self.usable_area()?;
+        let output = self.output_area()?;
+        let zone = self.usable_area()?;
         let ppm = g.ppm();
-        // In 2D the window geometry sits at the usable area's origin; frame that
-        // rectangle, not the whole panel (CSD shadows and title bars stick out of it).
+        // The screen center in window-local pixels (the window geometry's origin is drawn
+        // at the zone's origin). The view axis must pass through that point of the panel.
         let geo = window.geometry();
-        let rect_center = (
-            geo.loc.x as f32 + area.size.w as f32 / 2.0,
-            geo.loc.y as f32 + area.size.h as f32 / 2.0,
+        let axis = (
+            geo.loc.x as f32 + (output.loc.x as f32 + output.size.w as f32 / 2.0)
+                - zone.loc.x as f32,
+            geo.loc.y as f32 + (output.loc.y as f32 + output.size.h as f32 / 2.0)
+                - zone.loc.y as f32,
         );
         let panel_center = (
             g.origin_px.0 as f32 + g.size_px.0 as f32 / 2.0,
             g.origin_px.1 as f32 + g.size_px.1 as f32 / 2.0,
         );
         let offset = Vec3::new(
-            (rect_center.0 - panel_center.0) / ppm,
-            -(rect_center.1 - panel_center.1) / ppm,
+            (axis.0 - panel_center.0) / ppm,
+            -(axis.1 - panel_center.1) / ppm,
             0.0,
         );
         let rotation = g.pose.rotation;
         let center = g.pose.position + rotation * offset;
-        let half_height = area.size.h as f32 / ppm / 2.0;
+        // The whole output's height spans the vertical field of view at 1:1 pixels.
+        let half_height = output.size.h as f32 / ppm / 2.0;
         let distance = half_height / (self.camera.fov_y / 2.0).tan();
         let (yaw, pitch, _) = rotation.to_euler(EulerRot::YXZ);
         Some(Pose {

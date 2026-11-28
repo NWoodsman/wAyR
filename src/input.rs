@@ -95,6 +95,7 @@ enum KeyAction {
     SpawnTerminal,
     CloseAimed,
     Toggle2D,
+    SpawnLauncher,
 }
 
 impl WayrState {
@@ -202,6 +203,7 @@ impl WayrState {
             KeyAction::SpawnTerminal => self.spawn_terminal(),
             KeyAction::CloseAimed => self.close_aimed(),
             KeyAction::Toggle2D => self.toggle_2d(),
+            KeyAction::SpawnLauncher => self.spawn_launcher(),
             KeyAction::Forward | KeyAction::Intercept => {}
         }
     }
@@ -226,6 +228,8 @@ impl WayrState {
 
         let is_f = matches!(sym, Some(Keysym::f | Keysym::F));
         let action = match (self.view, self.input_mode) {
+            // A launcher holding the keyboard gets every key.
+            _ if self.keyboard_layer.is_some() => KeyAction::Forward,
             _ if alt && is_f => KeyAction::Toggle2D,
             (ViewMode::Desktop2D, _) => KeyAction::Forward,
             (ViewMode::Space3D, InputMode::Insert) => {
@@ -243,6 +247,7 @@ impl WayrState {
                 }
                 _ if alt && sym == Some(Keysym::backslash) => KeyAction::SpawnTerminal,
                 _ if alt && sym == Some(Keysym::BackSpace) => KeyAction::CloseAimed,
+                _ if alt && sym == Some(Keysym::Return) => KeyAction::SpawnLauncher,
                 // Digits by position, so Shift (which turns 1 into !) doesn't matter.
                 c if modifiers.ctrl && crate::rostrum::slot_for_key(c).is_some() => {
                     let slot = crate::rostrum::slot_for_key(c).unwrap_or(0);
@@ -436,10 +441,31 @@ impl WayrState {
 
     /// Project the screen point onto the focused panel and move the client pointer there.
     fn pointer_motion_insert(&mut self, screen: Point<f64, Logical>, time: u32) {
+        // The HUD (Waybar, launchers) sits over the scene at its 2D place.
+        use smithay::wayland::shell::wlr_layer::Layer;
+        if let Some(hit) =
+            self.layer_surface_under(screen, &[Layer::Overlay, Layer::Top, Layer::Bottom])
+        {
+            self.insert_pointer_on_panel = true; // clicks go to it
+            if let Some(pointer) = self.seat.get_pointer() {
+                let serial = SERIAL_COUNTER.next_serial();
+                pointer.motion(
+                    self,
+                    Some(hit),
+                    &MotionEvent {
+                        location: screen,
+                        serial,
+                        time,
+                    },
+                );
+                pointer.frame(self);
+            }
+            return;
+        }
         let Some(focused) = self.focused.clone() else {
             return;
         };
-        let Some(area) = self.usable_area() else {
+        let Some(area) = self.output_area() else {
             return;
         };
         let ndc = Vec2::new(
