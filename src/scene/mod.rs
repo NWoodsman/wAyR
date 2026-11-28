@@ -250,8 +250,9 @@ impl Pose {
     }
 }
 
-/// Panels side by side on a horizontal arc around `center`, each facing it.
-pub fn arc_layout(widths_m: &[f32], center: Vec3, radius: f32, gap: f32) -> Vec<Pose> {
+/// Panels side by side on a horizontal arc around `center`, each facing it. The arc is
+/// centered on the direction `facing` (yaw, radians; 0 = -Z).
+pub fn arc_layout(widths_m: &[f32], center: Vec3, facing: f32, radius: f32, gap: f32) -> Vec<Pose> {
     let total: f32 = widths_m.iter().sum::<f32>() + gap * widths_m.len().saturating_sub(1) as f32;
     // Arc length -> angle; start at the left edge so the group is centered on -Z.
     let mut angle = -(total / radius) / 2.0;
@@ -259,7 +260,7 @@ pub fn arc_layout(widths_m: &[f32], center: Vec3, radius: f32, gap: f32) -> Vec<
         .iter()
         .map(|w| {
             let half = (w / radius) / 2.0;
-            let a = angle + half;
+            let a = angle + half - facing;
             angle += (w + gap) / radius;
             Pose {
                 position: center + Vec3::new(a.sin() * radius, 0.0, -a.cos() * radius),
@@ -287,6 +288,15 @@ mod tests {
     }
 
     #[test]
+    fn arc_follows_facing() {
+        // Facing yaw +90° (camera turned left) puts a single panel at -X, facing +X.
+        let poses = arc_layout(&[1.0], Vec3::ZERO, std::f32::consts::FRAC_PI_2, 2.0, 0.1);
+        assert!((poses[0].position - Vec3::new(-2.0, 0.0, 0.0)).length() < 1e-5);
+        let normal = poses[0].rotation * Vec3::Z;
+        assert!((normal - Vec3::X).length() < 1e-5);
+    }
+
+    #[test]
     fn frustum_culling() {
         let cam = Camera::home();
         let vp = cam.view_projection(16.0 / 9.0);
@@ -311,14 +321,14 @@ mod tests {
 
     #[test]
     fn single_panel_is_straight_ahead() {
-        let poses = arc_layout(&[1.0], Vec3::ZERO, 2.0, 0.1);
+        let poses = arc_layout(&[1.0], Vec3::ZERO, 0.0, 2.0, 0.1);
         assert!((poses[0].position - Vec3::new(0.0, 0.0, -2.0)).length() < 1e-5);
     }
 
     #[test]
     fn panels_face_center() {
         let center = Vec3::new(0.0, 1.6, 0.0);
-        for pose in arc_layout(&[1.0, 1.0, 1.0], center, 1.5, 0.1) {
+        for pose in arc_layout(&[1.0, 1.0, 1.0], center, 0.0, 1.5, 0.1) {
             let normal = pose.rotation * Vec3::Z;
             let to_center = (center - pose.position).normalize();
             assert!(normal.dot(to_center) > 0.9999);
@@ -386,7 +396,7 @@ mod tests {
 
     #[test]
     fn layout_is_symmetric() {
-        let poses = arc_layout(&[1.0, 1.0], Vec3::ZERO, 2.0, 0.2);
+        let poses = arc_layout(&[1.0, 1.0], Vec3::ZERO, 0.0, 2.0, 0.2);
         assert!((poses[0].position.x + poses[1].position.x).abs() < 1e-5);
     }
 }

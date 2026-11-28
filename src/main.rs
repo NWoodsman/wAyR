@@ -3,6 +3,7 @@ mod cursor;
 mod handlers;
 mod input;
 mod render;
+mod rostrum;
 mod scene;
 mod state;
 mod visibility;

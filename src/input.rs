@@ -1,9 +1,12 @@
 //! Input routing.
 //!
 //! - Desktop2D: plain desktop input to the window under the pointer.
-//! - Space3D / Navigate: WASD/QE move, mouse looks (host pointer locked), left click
-//!   focuses the aimed panel, `I` enters Insert, `Escape` releases the pointer lock.
+//! - Space3D / Navigate: WASD/arrows + QE move, mouse looks (host pointer locked), left
+//!   click focuses the aimed panel, `I` enters Insert, `Escape` releases the pointer lock,
+//!   `Ctrl+N` flies to rostrum N, `Ctrl+Shift+N` binds it to the current view.
 //!   Clients receive nothing.
+//! - Host shortcuts are inhibited whenever wayr has control (Insert, or Navigate after a
+//!   click); Escape in Navigate returns pointer and keyboard to the host.
 //! - Space3D / Insert: keyboard goes to the focused panel; the host pointer is free and is
 //!   projected onto the focused panel. `Alt+I`, a double click in the top-left hot corner,
 //!   or a double click off the focused panel returns to Navigate.
@@ -19,7 +22,7 @@ use smithay::{
     backend::input::{ButtonState, KeyState},
     desktop::{PopupManager, WindowSurfaceType, utils::under_from_surface_tree},
     input::{
-        keyboard::{FilterResult, Keycode, Keysym},
+        keyboard::{FilterResult, Keycode, Keysym, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
@@ -41,7 +44,24 @@ mod key {
     pub const D: u32 = 32;
     pub const LEFT_SHIFT: u32 = 42;
     pub const RIGHT_SHIFT: u32 = 54;
-    pub const MOVEMENT: [u32; 8] = [W, A, S, D, Q, E, LEFT_SHIFT, RIGHT_SHIFT];
+    pub const UP: u32 = 103;
+    pub const LEFT: u32 = 105;
+    pub const RIGHT: u32 = 106;
+    pub const DOWN: u32 = 108;
+    pub const MOVEMENT: [u32; 12] = [
+        W,
+        A,
+        S,
+        D,
+        UP,
+        LEFT,
+        DOWN,
+        RIGHT,
+        Q,
+        E,
+        LEFT_SHIFT,
+        RIGHT_SHIFT,
+    ];
 }
 
 /// Modifier state as reported by a host compositor (nested backend).
@@ -66,6 +86,9 @@ enum KeyAction {
     EnterInsert,
     LeaveInsert,
     ReleaseLock,
+    /// Slot index (0 = rostrum 1, 9 = rostrum 10).
+    BindRostrum(usize),
+    FlyRostrum(usize),
 }
 
 impl WayrState {
@@ -130,11 +153,13 @@ impl WayrState {
             |state, modifiers, keysym| {
                 // Layout's Latin symbol if it has one (so `I` works on non-Latin layouts).
                 let sym = keysym.raw_latin_sym_or_raw_current_sym();
-                action = state.classify_key(code, sym, pressed, modifiers.alt);
+                action = state.classify_key(code, sym, pressed, modifiers);
                 tracing::debug!(
                     code,
                     pressed,
                     alt = modifiers.alt,
+                    ctrl = modifiers.ctrl,
+                    shift = modifiers.shift,
                     mode = ?state.input_mode,
                     action = ?action,
                     "key"
@@ -152,7 +177,20 @@ impl WayrState {
             KeyAction::ReleaseLock => {
                 self.pointer_lock_wanted = false;
                 self.set_pointer_lock(false);
+                self.sync_host_grab();
                 self.scene_dirty = true;
+            }
+            KeyAction::BindRostrum(slot) => {
+                let pose = crate::rostrum::Pose::of(&self.camera);
+                self.rostrums.bind(slot, pose);
+                self.scene_dirty = true; // its windows (if any) move with it
+            }
+            KeyAction::FlyRostrum(slot) => {
+                let from = crate::rostrum::Pose::of(&self.camera);
+                if self.rostrums.fly(slot, from) {
+                    self.held_keys.clear();
+                    self.scene_dirty = true;
+                }
             }
             KeyAction::Forward | KeyAction::Intercept => {}
         }
@@ -163,8 +201,9 @@ impl WayrState {
         code: u32,
         sym: Option<Keysym>,
         pressed: bool,
-        alt: bool,
+        modifiers: &ModifiersState,
     ) -> KeyAction {
+        let alt = modifiers.alt;
         let is_i = matches!(sym, Some(Keysym::i | Keysym::I));
         if !pressed {
             self.held_keys.remove(&code);
@@ -187,6 +226,15 @@ impl WayrState {
             (ViewMode::Space3D, InputMode::Navigate) => match code {
                 _ if is_i && self.focused.is_some() => KeyAction::EnterInsert,
                 _ if sym == Some(Keysym::Escape) => KeyAction::ReleaseLock,
+                // Digits by position, so Shift (which turns 1 into !) doesn't matter.
+                c if modifiers.ctrl && crate::rostrum::slot_for_key(c).is_some() => {
+                    let slot = crate::rostrum::slot_for_key(c).unwrap_or(0);
+                    if modifiers.shift {
+                        KeyAction::BindRostrum(slot)
+                    } else {
+                        KeyAction::FlyRostrum(slot)
+                    }
+                }
                 c if key::MOVEMENT.contains(&c) => {
                     self.held_keys.insert(c);
                     KeyAction::Intercept
@@ -209,6 +257,17 @@ impl WayrState {
         }
     }
 
+    /// While wayr has control, every key reaches us instead of the host's shortcuts: in
+    /// Insert, and in Navigate once a click captured the pointer. Escape in Navigate is the
+    /// one way to hand control back to the host (pointer and shortcuts together).
+    fn sync_host_grab(&mut self) {
+        let grab = match self.input_mode {
+            InputMode::Insert => true,
+            InputMode::Navigate => self.pointer_lock_wanted,
+        };
+        self.backend.set_shortcuts_inhibit(grab);
+    }
+
     pub fn set_input_mode(&mut self, mode: InputMode) {
         if self.input_mode == mode {
             return;
@@ -222,10 +281,8 @@ impl WayrState {
             InputMode::Insert => {
                 // Free the host pointer; it now points at the focused panel.
                 self.set_pointer_lock(false);
-                self.backend.set_shortcuts_inhibit(true);
             }
             InputMode::Navigate => {
-                self.backend.set_shortcuts_inhibit(false);
                 self.dismiss_focused_popups();
                 self.pointer_lock_wanted = true;
                 self.set_pointer_lock(true);
@@ -246,6 +303,7 @@ impl WayrState {
                 }
             }
         }
+        self.sync_host_grab();
     }
 
     /// Apply held movement keys. Returns true if the camera moved.
@@ -257,12 +315,26 @@ impl WayrState {
             return false;
         }
         let held = |k| self.held_keys.contains(&k);
-        let axis = |pos, neg| (held(pos) as i32 - held(neg) as i32) as f32;
+        let any = |ks: [u32; 2]| ks.iter().any(|&k| held(k)) as i32;
+        let axis = |pos, neg| (any(pos) - any(neg)) as f32;
         let local = Vec3::new(
-            axis(key::D, key::A),
-            axis(key::E, key::Q),
-            axis(key::W, key::S),
+            axis([key::D, key::RIGHT], [key::A, key::LEFT]),
+            axis([key::E, key::E], [key::Q, key::Q]),
+            axis([key::W, key::UP], [key::S, key::DOWN]),
         );
+        // A rostrum flight owns the camera until it lands; moving cancels it.
+        if self.rostrums.flying() {
+            if local == Vec3::ZERO {
+                if let Some(pose) = self.rostrums.step() {
+                    self.camera.position = pose.position;
+                    self.camera.yaw = pose.yaw;
+                    self.camera.pitch = pose.pitch;
+                    self.scene_dirty = true;
+                }
+                return true;
+            }
+            self.rostrums.cancel_flight();
+        }
         if local == Vec3::ZERO {
             return false;
         }
@@ -401,9 +473,10 @@ impl WayrState {
                     return;
                 }
                 if !self.pointer_locked {
-                    // First click (re)captures the pointer.
+                    // First click (re)captures the pointer and the keyboard.
                     self.pointer_lock_wanted = true;
                     self.set_pointer_lock(true);
+                    self.sync_host_grab();
                 } else {
                     let geoms = self.panel_geometry();
                     if let Some(window) = self.aimed_panel(&geoms) {

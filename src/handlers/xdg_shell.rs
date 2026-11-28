@@ -39,6 +39,10 @@ impl XdgShellHandler for WayrState {
         let window = Window::new_wayland_window(surface);
         self.space.map_element(window.clone(), (0, 0), true);
         self.panels.push(window.clone());
+        // New windows join the current rostrum (the last one bound or flown to).
+        self.window_rostrum
+            .insert(window.clone(), self.rostrums.current);
+        tracing::info!(id = ?self.window_id(&window), "window mapped (rostrum, index)");
         self.scene_dirty = true;
         self.focus_window(Some(&window));
     }
@@ -46,6 +50,8 @@ impl XdgShellHandler for WayrState {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.panels
             .retain(|w| w.toplevel().is_some_and(|t| t != &surface));
+        self.window_rostrum
+            .retain(|w, _| w.toplevel().is_some_and(|t| t != &surface));
         self.scene_dirty = true;
         let was_focused = self
             .focused

@@ -1,4 +1,9 @@
-use std::{collections::HashSet, ffi::OsString, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    sync::Arc,
+    time::Instant,
+};
 
 use smithay::{
     desktop::{
@@ -29,6 +34,7 @@ use smithay::{
 use crate::{
     backend::Backend,
     cursor::Cursor,
+    rostrum::Rostrums,
     scene::{self, Camera, InputMode, PanelGeom, ViewMode},
 };
 
@@ -57,6 +63,9 @@ pub struct WayrState {
     pub camera: Camera,
     /// Toplevels in creation order (stable panel slots; Space order changes on raise).
     pub panels: Vec<Window>,
+    pub rostrums: Rostrums,
+    /// Which rostrum (slot index) each window belongs to; set when it maps.
+    pub window_rostrum: HashMap<Window, usize>,
     /// Something visible changed since the last presented 3D frame.
     pub scene_dirty: bool,
     /// Panels outside the view: suspended, left the output, watchdog-only frame callbacks.
@@ -137,6 +146,8 @@ impl WayrState {
             view: ViewMode::Space3D,
             camera: Camera::home(),
             panels: Vec::new(),
+            rostrums: Rostrums::load(),
+            window_rostrum: HashMap::new(),
             scene_dirty: true,
             hidden: HashSet::new(),
             last_watchdog_ms: 0,
@@ -182,29 +193,38 @@ impl WayrState {
 
     /// World placement of every mapped panel, in `self.panels` order. A panel shows the
     /// window's surface tree without popups (its bbox: toplevel + subsurfaces).
-    /// M1/M2: an arc around home; per-rostrum layouts replace this in M3/M4.
+    /// Each rostrum's windows sit on an arc around its position, centered on its view
+    /// direction (yaw only; panels stay upright). Layout choice per rostrum comes in M4.
     pub fn panel_geometry(&self) -> Vec<(Window, PanelGeom)> {
         let Some(output) = self.usable_area() else {
             return Vec::new();
         };
         let ppm = output.size.h.max(1) as f32 / scene::PANEL_HEIGHT_M;
-        let sized: Vec<(Window, smithay::utils::Rectangle<i32, Logical>)> = self
-            .panels
-            .iter()
-            .map(|w| (w.clone(), w.bbox()))
-            .filter(|(_, bbox)| bbox.size.w > 0 && bbox.size.h > 0)
-            .collect();
-        let widths: Vec<f32> = sized.iter().map(|(_, b)| b.size.w as f32 / ppm).collect();
-        let poses = scene::arc_layout(
-            &widths,
-            Camera::home().position,
-            scene::ARC_RADIUS_M,
-            scene::ARC_GAP_M,
-        );
-        sized
-            .into_iter()
-            .zip(poses)
-            .map(|((w, bbox), pose)| {
+        let mut out = Vec::with_capacity(self.panels.len());
+        for slot in 0..crate::rostrum::SLOTS {
+            let sized: Vec<(Window, smithay::utils::Rectangle<i32, Logical>)> = self
+                .panels
+                .iter()
+                .filter(|w| self.rostrum_of(w) == slot)
+                .map(|w| (w.clone(), w.bbox()))
+                .filter(|(_, bbox)| bbox.size.w > 0 && bbox.size.h > 0)
+                .collect();
+            if sized.is_empty() {
+                continue;
+            }
+            let pose = self
+                .rostrums
+                .get(slot)
+                .unwrap_or_else(|| crate::rostrum::Pose::of(&Camera::home()));
+            let widths: Vec<f32> = sized.iter().map(|(_, b)| b.size.w as f32 / ppm).collect();
+            let poses = scene::arc_layout(
+                &widths,
+                pose.position,
+                pose.yaw,
+                scene::ARC_RADIUS_M,
+                scene::ARC_GAP_M,
+            );
+            out.extend(sized.into_iter().zip(poses).map(|((w, bbox), pose)| {
                 (
                     w,
                     PanelGeom {
@@ -214,8 +234,26 @@ impl WayrState {
                         origin_px: (bbox.loc.x, bbox.loc.y),
                     },
                 )
-            })
-            .collect()
+            }));
+        }
+        out
+    }
+
+    /// The rostrum (slot index) a window belongs to.
+    pub fn rostrum_of(&self, window: &Window) -> usize {
+        self.window_rostrum.get(window).copied().unwrap_or(0)
+    }
+
+    /// A window's identity (plan §2.2): rostrum number and its index on that rostrum.
+    pub fn window_id(&self, window: &Window) -> (usize, usize) {
+        let slot = self.rostrum_of(window);
+        let index = self
+            .panels
+            .iter()
+            .filter(|w| self.rostrum_of(w) == slot)
+            .position(|w| w == window)
+            .unwrap_or(0);
+        (crate::rostrum::slot_name(slot), index)
     }
 
     /// The window's popups as quads floating in front of its panel (tree order: parents

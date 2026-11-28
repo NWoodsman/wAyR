@@ -14,7 +14,7 @@ over a panoramic (phase 1) or gaussian-splat (phase 2) environment, with a
 | **Pose** | `position: Vec3` + `rotation: Quat`. Config uses `[yaw, pitch, roll]` in degrees for readability. |
 | **Panel** | A client toplevel placed in the world: pose + pixel size + `pixels_per_meter` → world-space quad. |
 | **Camera** | Pose + vertical FOV. Moved with WASD + mouse in 3D state. |
-| **Rostrum** | A numbered world anchor (pose), keys `1`–`9` and `0` (= rostrum **10**). **Rostrum 1 is the default home**: the startup camera pose and where windows land before any other rostrum is used. `Ctrl+Shift+N` binds the current camera pose to rostrum N; `Alt+N` flies the camera to it. Panels are arranged *at* a rostrum. |
+| **Rostrum** | A numbered world anchor (pose), keys `1`–`9` and `0` (= rostrum **10**). **Rostrum 1 is the default home**: the startup camera pose and where windows land before any other rostrum is used. `Ctrl+Shift+N` binds the current camera pose to rostrum N; `Ctrl+N` flies the camera to it. Panels are arranged *at* a rostrum. |
 | **Panel ID** | `(rostrum digit, window index)`, e.g. `3.2` = third rostrum, second window. Its world pose comes from the rostrum pose + the rostrum's layout + the index. |
 | **Layout** | A function that maps a rostrum's N panels to N poses relative to the rostrum: `grid`, `radial`, `stack`. Called "projections" in the brief. |
 | **State** | `Space3D` (navigation) or `Desktop2D` (one window, standard desktop input, ideally direct scanout). Two separate input/render states. |
@@ -169,7 +169,7 @@ Two states with **separate binding tables**:
 | State | Mouse | Keyboard |
 |---|---|---|
 | **Space3D** | Relative motion → camera yaw/pitch. Cursor hidden, center reticle. **Left click on the aimed panel = 2D toggle** (same action as the hotkey). Clients get **no** input. | WASD/QE move. Rostrum, layout, and 2D-toggle hotkeys. Nothing is forwarded to clients. |
-| **Desktop2D** | Normal desktop pointer to the window and Waybar. | Normal keyboard focus on the window. Only a small set of compositor hotkeys (2D toggle, `Alt+N`) is intercepted. Movement bindings are disabled. |
+| **Desktop2D** | Normal desktop pointer to the window and Waybar. | Normal keyboard focus on the window. Only a small set of compositor hotkeys (2D toggle, `Ctrl+N`) is intercepted. Movement bindings are disabled. |
 
 **Aiming** in 3D uses one ray from the camera through the reticle, tested against the panel
 rectangles (ray vs oriented rectangle, nearest hit wins). The aimed panel is the target for
@@ -181,7 +181,7 @@ screen space, then draw each edge as a thin screen-space quad (`glLineWidth > 1`
 reliably supported on GLES drivers). It's drawn after the panel pass with depth test on, so
 nearer panels occlude it. Color and width come from config.
 
-`Alt+N` in Desktop2D returns to 3D and flies to rostrum N in one motion.
+`Ctrl+N` in Desktop2D returns to 3D and flies to rostrum N in one motion.
 
 **Relative motion:** libinput gives this directly. The nested backend locks the host
 pointer (`zwp_pointer_constraints_v1`) and reads `zwp_relative_pointer_v1` deltas, both of
@@ -192,7 +192,7 @@ which waypipe forwards.
 - `Panel { id: (u8, usize), surface, pose, size_px, ppm, target: Option<Tween<Pose>> }`
 - **Rostrums 1–10** (key `0` = 10). Rostrum 1 is home: it always exists (config or the world
   origin at eye height), and it's the startup camera pose and the initial current rostrum.
-  Unbound rostrums are skipped by `Alt+N` (no-op) until bound.
+  Unbound rostrums are skipped by `Ctrl+N` (no-op) until bound.
 - **Window assignment:** a new toplevel joins the **current rostrum** (the last one flown
   to or bound) at the next index, unless a config rule with a matching `app_id`/title names
   a rostrum. Closing a window compacts the indices and the layout reflows. A hotkey moves the
@@ -373,7 +373,7 @@ longer needed now that the winit backend is gone, and can be removed.
 | **M0** ✅ | Minimal nested compositor: xdg-shell, seat, shm + dmabuf, 2D rendering, compositor-drawn cursor; nested SCTK backend usable over waypipe | `foot` runs inside it, follows host tile resizes |
 | **M1** ✅ | 3D pipeline: offscreen FBO, camera, panels as quads, equirect panorama | Windows float in front of a panorama |
 | **M2** ✅ | Space3D state: WASD + mouselook, reticle, picking, 1–2 px aim outline, frustum-culling visibility (hidden-window throttling) | Fly around, see the aimed panel outlined, off-screen clients throttle |
-| **M3** | Rostrums: config seeding, `Ctrl+Shift+N` bind, `Alt+N` fly with tweens, window → `(digit, index)` assignment, state file | `Alt+N` flies smoothly, new windows land on the current rostrum |
+| **M3** ✅ | Rostrums: (config seeding → M7), `Ctrl+Shift+N` bind, `Ctrl+N` fly with tweens, window → `(digit, index)` assignment, state file | `Ctrl+N` flies smoothly, new windows land on the current rostrum |
 | **M4** | Layouts per rostrum: grid / radial / stack, animated cycling and reflow | Hotkey reflows a rostrum's panels |
 | **M5** | Desktop2D state: separate bindings, hotkey or click to enter, pull-to-frustum tween, 2D handoff and back, other panels suspended | Seamless in/out when nested, typing works in 2D |
 | **M6** | HUD: layer-shell (overlay in 3D, exclusive zone in 2D → panel size), xdg-output, foreign-toplevel, ext-workspace ↔ rostrums | Waybar works in both states |
