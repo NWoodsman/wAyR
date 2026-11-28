@@ -1,8 +1,9 @@
 use std::{collections::HashSet, ffi::OsString, sync::Arc, time::Instant};
 
 use smithay::{
-    backend::renderer::utils::with_renderer_surface_state,
-    desktop::{PopupManager, Space, Window, WindowSurfaceType},
+    desktop::{
+        PopupKind, PopupManager, Space, Window, WindowSurfaceType, utils::bbox_from_surface_tree,
+    },
     input::{Seat, SeatState},
     reexports::{
         calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
@@ -30,6 +31,14 @@ use crate::{
     cursor::Cursor,
     scene::{self, Camera, InputMode, PanelGeom, ViewMode},
 };
+
+/// A popup floating in front of its panel.
+pub struct PopupGeom {
+    pub popup: PopupKind,
+    /// Window-local origin of the popup's surface.
+    pub surface_origin: Point<i32, Logical>,
+    pub geom: PanelGeom,
+}
 
 pub struct WayrState {
     pub start_time: Instant,
@@ -166,23 +175,21 @@ impl WayrState {
             })
     }
 
-    /// World placement of every mapped panel, in `self.panels` order.
+    /// World placement of every mapped panel, in `self.panels` order. A panel shows the
+    /// window's surface tree without popups (its bbox: toplevel + subsurfaces).
     /// M1/M2: an arc around home; per-rostrum layouts replace this in M3/M4.
     pub fn panel_geometry(&self) -> Vec<(Window, PanelGeom)> {
         let Some(output) = self.usable_area() else {
             return Vec::new();
         };
         let ppm = output.size.h.max(1) as f32 / scene::PANEL_HEIGHT_M;
-        let sized: Vec<(Window, (i32, i32))> = self
+        let sized: Vec<(Window, smithay::utils::Rectangle<i32, Logical>)> = self
             .panels
             .iter()
-            .filter_map(|w| {
-                let surface = w.toplevel()?.wl_surface().clone();
-                let size = with_renderer_surface_state(&surface, |s| s.surface_size()).flatten()?;
-                Some((w.clone(), (size.w, size.h)))
-            })
+            .map(|w| (w.clone(), w.bbox()))
+            .filter(|(_, bbox)| bbox.size.w > 0 && bbox.size.h > 0)
             .collect();
-        let widths: Vec<f32> = sized.iter().map(|(_, s)| s.0 as f32 / ppm).collect();
+        let widths: Vec<f32> = sized.iter().map(|(_, b)| b.size.w as f32 / ppm).collect();
         let poses = scene::arc_layout(
             &widths,
             Camera::home().position,
@@ -192,15 +199,50 @@ impl WayrState {
         sized
             .into_iter()
             .zip(poses)
-            .map(|((w, px), pose)| {
+            .map(|((w, bbox), pose)| {
                 (
                     w,
                     PanelGeom {
                         pose,
-                        size_m: (px.0 as f32 / ppm, px.1 as f32 / ppm),
-                        size_px: px,
+                        size_m: (bbox.size.w as f32 / ppm, bbox.size.h as f32 / ppm),
+                        size_px: (bbox.size.w, bbox.size.h),
+                        origin_px: (bbox.loc.x, bbox.loc.y),
                     },
                 )
+            })
+            .collect()
+    }
+
+    /// The window's popups as quads floating in front of its panel (tree order: parents
+    /// before children, so later entries are nearer the camera).
+    pub fn popup_geometry(&self, window: &Window, panel: &PanelGeom) -> Vec<PopupGeom> {
+        let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) else {
+            return Vec::new();
+        };
+        let window_geo = window.geometry();
+        PopupManager::popups_for_surface(&surface)
+            .enumerate()
+            .filter_map(|(i, (popup, location))| {
+                // Same placement as smithay's Window rendering.
+                let surface_origin = window_geo.loc + location - popup.geometry().loc;
+                let bbox = bbox_from_surface_tree(popup.wl_surface(), surface_origin);
+                if bbox.size.w <= 0 || bbox.size.h <= 0 {
+                    return None;
+                }
+                let lift = scene::POPUP_LIFT_M + i as f32 * scene::POPUP_STEP_M;
+                let loc = (bbox.loc.x as f32, bbox.loc.y as f32);
+                let size = (bbox.size.w as f32, bbox.size.h as f32);
+                let ppm = panel.ppm();
+                Some(PopupGeom {
+                    popup,
+                    surface_origin,
+                    geom: PanelGeom {
+                        pose: panel.sub_pose(loc, size, lift),
+                        size_m: (size.0 / ppm, size.1 / ppm),
+                        size_px: (bbox.size.w, bbox.size.h),
+                        origin_px: (bbox.loc.x, bbox.loc.y),
+                    },
+                })
             })
             .collect()
     }

@@ -16,7 +16,13 @@
 //! The host connection has its own event queue (`HostState`). Its handlers only record
 //! `HostEvent`s, which are applied to `WayrState` after each dispatch.
 
-use std::{collections::HashSet, fs::OpenOptions, os::fd::OwnedFd, path::PathBuf, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::OpenOptions,
+    os::fd::OwnedFd,
+    path::PathBuf,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use smithay::{
@@ -34,7 +40,7 @@ use smithay::{
             damage::OutputDamageTracker,
             gles::{GlesRenderer, GlesTarget, GlesTexture},
             sync::SyncPoint,
-            utils::{draw_render_elements, import_surface_tree, with_renderer_surface_state},
+            utils::{draw_render_elements, import_surface_tree},
         },
     },
     desktop::{Window, space::render_output},
@@ -112,7 +118,21 @@ use crate::{
     cursor::CursorRenderElement,
     render::{Outline, PanelDraw, Panorama, ScenePass, SceneRenderer},
     scene::{self, Camera, InputMode, PanelGeom, ViewMode},
-    state::WayrState,
+    state::{PopupGeom, WayrState},
+};
+use smithay::{
+    backend::renderer::{
+        Color32F, Offscreen,
+        element::{
+            Kind,
+            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+        },
+    },
+    reexports::wayland_server::{
+        Resource as _, backend::ObjectId as ServerObjectId,
+        protocol::wl_surface::WlSurface as ServerSurface,
+    },
+    utils::{Buffer, Physical, Size},
 };
 
 const CLEAR_COLOR: [f32; 4] = [0.08, 0.08, 0.1, 1.0];
@@ -202,6 +222,8 @@ pub struct NestedData {
 
     renderer: GlesRenderer,
     scene: SceneRenderer,
+    /// Composited panel/popup textures, by root wl_surface.
+    tree_textures: HashMap<ServerObjectId, GlesTexture>,
     swapchain: Swapchain<GbmAllocator<DeviceFd>>,
     presentation: Presentation,
     /// Slots attached to the host and not yet released, by wl_buffer id.
@@ -449,6 +471,7 @@ pub fn init(
             window,
             renderer,
             scene,
+            tree_textures: HashMap::new(),
             swapchain,
             presentation,
             in_flight: Vec::new(),
@@ -710,14 +733,9 @@ fn render(state: &mut WayrState, force_commit: bool) {
         Some(pos) => state.cursor.render_elements(&mut data.renderer, pos, 1.0),
         None => Vec::new(),
     };
-    let panels = match &inputs {
-        Some(i) => {
-            let panels = collect_panels(&mut data.renderer, &i.geoms);
-            let live: HashSet<u32> = panels.iter().map(|p| p.tex_id).collect();
-            data.scene.retain_textures(|id| live.contains(&id));
-            panels
-        }
-        None => Vec::new(),
+    let (panels, popups) = match &inputs {
+        Some(i) => build_quads(data, i),
+        None => (Vec::new(), Vec::new()),
     };
 
     let age = if force_commit { 0 } else { slot.age() as usize };
@@ -738,6 +756,7 @@ fn render(state: &mut WayrState, force_commit: bool) {
                 data.size,
                 &state.camera,
                 &panels,
+                &popups,
                 inputs,
                 &cursor_elements,
             ) {
@@ -933,8 +952,13 @@ fn host_dmabuf_buffer(
 /// Everything the 3D pass needs from `WayrState` (camera excluded).
 struct SceneInputs {
     geoms: Vec<(Window, PanelGeom)>,
+    /// Popups of all panels, floating in front of them.
+    popups: Vec<PopupGeom>,
+    /// Unit-quad models of the popups' shadows.
+    shadows: Vec<glam::Mat4>,
     outlines: Vec<Outline>,
     reticle: bool,
+    hot_corner: bool,
     /// Where to draw the pointer cursor, if visible.
     cursor_at: Option<Point<f64, Logical>>,
 }
@@ -977,55 +1001,138 @@ impl SceneInputs {
             focused = state.focused.is_some(),
             "scene inputs"
         );
+        let mut popups = Vec::new();
+        let mut shadows = Vec::new();
+        for (window, panel) in &geoms {
+            for popup in state.popup_geometry(window, panel) {
+                let pad = scene::SHADOW_PAD_PX;
+                let (ox, oy) = scene::SHADOW_OFFSET_PX;
+                let (x, y) = (popup.geom.origin_px.0 as f32, popup.geom.origin_px.1 as f32);
+                let (w, h) = (popup.geom.size_px.0 as f32, popup.geom.size_px.1 as f32);
+                let size = (w + 2.0 * pad, h + 2.0 * pad);
+                let pose = panel.sub_pose((x - pad + ox, y - pad + oy), size, scene::SHADOW_LIFT_M);
+                let ppm = panel.ppm();
+                shadows.push(pose.model((size.0 / ppm, size.1 / ppm)));
+                popups.push(popup);
+            }
+        }
         Self {
             geoms,
+            popups,
+            shadows,
             outlines,
             reticle: locked,
+            hot_corner: state.input_mode == InputMode::Insert && state.in_hot_corner(),
             cursor_at: (!locked).then_some(state.screen_pointer),
         }
     }
 }
 
-/// Import client buffers and pair them with their panel placement.
-fn collect_panels(renderer: &mut GlesRenderer, geoms: &[(Window, PanelGeom)]) -> Vec<PanelDraw> {
-    let ctx = renderer.context_id();
-    geoms
+// ObjectId's interior mutability (alive flag) isn't part of Hash/Eq.
+#[allow(clippy::mutable_key_type)]
+/// Composite every panel (toplevel + subsurfaces) and every popup tree into textures and
+/// pair them with their placement. Textures are cached per surface and get mipmaps.
+fn build_quads(data: &mut NestedData, inputs: &SceneInputs) -> (Vec<PanelDraw>, Vec<PanelDraw>) {
+    let mut used = HashSet::new();
+    let mut quad = |data: &mut NestedData,
+                    surface: &ServerSurface,
+                    surface_origin: Point<i32, Logical>,
+                    geom: &PanelGeom| {
+        let bbox = Rectangle::new(geom.origin_px.into(), geom.size_px.into());
+        let tex = composite_tree(
+            &mut data.renderer,
+            &mut data.tree_textures,
+            &mut used,
+            surface,
+            surface_origin,
+            bbox,
+        )?;
+        let scene = &data.scene;
+        let _ = data
+            .renderer
+            .with_context(|_| scene.generate_mipmaps(tex.tex_id()));
+        Some(PanelDraw {
+            tex_id: tex.tex_id(),
+            y_inverted: tex.is_y_inverted(),
+            opaque: false,
+            model: geom.model(),
+            mipmapped: true,
+        })
+    };
+
+    let panels = inputs
+        .geoms
         .iter()
         .filter_map(|(window, geom)| {
             let surface = window.toplevel()?.wl_surface().clone();
-            if let Err(err) = import_surface_tree(renderer, &surface) {
-                tracing::warn!(?err, "failed to import client buffer");
-                return None;
-            }
-            let tex = with_renderer_surface_state(&surface, |s| {
-                s.texture::<GlesTexture>(ctx.clone()).cloned()
-            })
-            .flatten()?;
-            Some(PanelDraw {
-                tex_id: tex.tex_id(),
-                y_inverted: tex.is_y_inverted(),
-                opaque: tex.format().is_some_and(|f| !has_alpha(f)),
-                model: geom.model(),
-            })
+            quad(data, &surface, (0, 0).into(), geom)
         })
-        .collect()
+        .collect();
+    let popups = inputs
+        .popups
+        .iter()
+        .filter_map(|p| quad(data, p.popup.wl_surface(), p.surface_origin, &p.geom))
+        .collect();
+    data.tree_textures.retain(|id, _| used.contains(id));
+    (panels, popups)
 }
 
-fn has_alpha(format: Fourcc) -> bool {
-    use Fourcc::*;
-    matches!(
-        format,
-        Argb8888
-            | Abgr8888
-            | Rgba8888
-            | Bgra8888
-            | Argb2101010
-            | Abgr2101010
-            | Rgba1010102
-            | Bgra1010102
-            | Abgr16161616f
-            | Argb16161616f
-    )
+// ObjectId's interior mutability (alive flag) isn't part of Hash/Eq.
+#[allow(clippy::mutable_key_type)]
+/// Render one surface tree (no popups) into a cached texture covering `bbox`
+/// (window-local), with the tree's root surface at `surface_origin`.
+fn composite_tree(
+    renderer: &mut GlesRenderer,
+    cache: &mut HashMap<ServerObjectId, GlesTexture>,
+    used: &mut HashSet<ServerObjectId>,
+    surface: &ServerSurface,
+    surface_origin: Point<i32, Logical>,
+    bbox: Rectangle<i32, Logical>,
+) -> Option<GlesTexture> {
+    let key = surface.id();
+    used.insert(key.clone());
+    let buffer_size: Size<i32, Buffer> = (bbox.size.w, bbox.size.h).into();
+    let mut tex = match cache.get(&key) {
+        Some(t) if t.size() == buffer_size => t.clone(),
+        _ => {
+            let t: GlesTexture =
+                Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, buffer_size)
+                    .map_err(|err| tracing::warn!(?err, "failed to allocate panel texture"))
+                    .ok()?;
+            cache.insert(key, t.clone());
+            t
+        }
+    };
+
+    if let Err(err) = import_surface_tree(renderer, surface) {
+        tracing::warn!(?err, "failed to import client buffer");
+    }
+    let location = (surface_origin - bbox.loc)
+        .to_f64()
+        .to_physical(1.0)
+        .to_i32_round();
+    let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+        render_elements_from_surface_tree(renderer, surface, location, 1.0, 1.0, Kind::Unspecified);
+
+    let size: Size<i32, Physical> = (bbox.size.w, bbox.size.h).into();
+    let full = Rectangle::from_size(size);
+    let result = (|| -> Result<SyncPoint> {
+        let mut target = renderer.bind(&mut tex)?;
+        let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+        frame.clear(Color32F::new(0.0, 0.0, 0.0, 0.0), &[full])?;
+        draw_render_elements(&mut frame, 1.0, &elements, &[full])?;
+        Ok(frame.finish()?)
+    })();
+    match result {
+        Ok(sync) => {
+            let _ = sync.wait();
+            Some(tex)
+        }
+        Err(err) => {
+            tracing::warn!(?err, "failed to composite surface tree");
+            None
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1036,6 +1143,7 @@ fn render_scene(
     size: (i32, i32),
     camera: &Camera,
     panels: &[PanelDraw],
+    popups: &[PanelDraw],
     inputs: &SceneInputs,
     cursor: &[CursorRenderElement<GlesRenderer>],
 ) -> Result<SyncPoint> {
@@ -1048,8 +1156,13 @@ fn render_scene(
             view_rotation: camera.view_rotation(),
             projection: camera.projection(aspect),
             panels,
+            popups,
+            shadows: &inputs.shadows,
             outlines: &inputs.outlines,
             reticle: inputs.reticle,
+            hot_corner: inputs
+                .hot_corner
+                .then_some(crate::input::HOT_CORNER_PX as f32),
         })
     })??;
     // The 2D cursor goes on top of the 3D frame.

@@ -17,6 +17,9 @@ pub use panorama::Panorama;
 
 /// GL_OES_EGL_image_external (not in glow's constant set).
 const TEXTURE_EXTERNAL_OES: u32 = 0x8D65;
+/// GL_EXT_texture_filter_anisotropic.
+const TEXTURE_MAX_ANISOTROPY_EXT: u32 = 0x84FE;
+const MAX_TEXTURE_MAX_ANISOTROPY_EXT: u32 = 0x84FF;
 
 /// One client texture to draw as a world-space quad.
 pub struct PanelDraw {
@@ -27,6 +30,8 @@ pub struct PanelDraw {
     pub opaque: bool,
     /// Unit quad (centered, facing +Z) -> world.
     pub model: Mat4,
+    /// Has a full mip chain (our composited textures); sample with trilinear filtering.
+    pub mipmapped: bool,
 }
 
 /// Inputs for one scene frame.
@@ -38,9 +43,15 @@ pub struct ScenePass<'a> {
     pub view_rotation: Mat4,
     pub projection: Mat4,
     pub panels: &'a [PanelDraw],
+    /// Popups floating in front of panels (drawn after panels and shadows).
+    pub popups: &'a [PanelDraw],
+    /// Unit-quad models of popup shadows (on their panel, under the popup).
+    pub shadows: &'a [Mat4],
     pub outlines: &'a [Outline],
     /// Draw the center crosshair.
     pub reticle: bool,
+    /// Highlight the Insert-mode hot corner (size in px), when the pointer is in it.
+    pub hot_corner: Option<f32>,
 }
 
 /// A constant-pixel-width border around a world-space quad.
@@ -53,6 +64,7 @@ pub struct Outline {
 
 struct Programs {
     overlay: glow::Program,
+    shadow: glow::Program,
     sky: glow::Program,
     panel: glow::Program,
     panel_external: Option<glow::Program>,
@@ -80,6 +92,8 @@ pub struct SceneRenderer {
     target: Option<Target>,
     /// tex_id -> sampled as GL_TEXTURE_EXTERNAL_OES (Smithay doesn't expose this).
     external: HashMap<u32, bool>,
+    /// 0 if anisotropic filtering is unavailable.
+    max_anisotropy: f32,
 }
 
 impl SceneRenderer {
@@ -97,6 +111,17 @@ impl SceneRenderer {
             let sky = link(&gl, shaders::SKY_VS, shaders::SKY_FS).context("sky shader")?;
             let overlay =
                 link(&gl, shaders::OVERLAY_VS, shaders::OVERLAY_FS).context("overlay shader")?;
+            let shadow =
+                link(&gl, shaders::PANEL_VS, shaders::SHADOW_FS).context("shadow shader")?;
+            let max_anisotropy = if gl
+                .supported_extensions()
+                .contains("GL_EXT_texture_filter_anisotropic")
+            {
+                gl.get_parameter_f32(MAX_TEXTURE_MAX_ANISOTROPY_EXT)
+                    .min(8.0)
+            } else {
+                0.0
+            };
             let panel =
                 link(&gl, shaders::PANEL_VS, &shaders::panel_fs(false)).context("panel shader")?;
             let panel_external = if gl
@@ -140,6 +165,7 @@ impl SceneRenderer {
                 gl,
                 programs: Programs {
                     overlay,
+                    shadow,
                     sky,
                     panel,
                     panel_external,
@@ -152,6 +178,7 @@ impl SceneRenderer {
                 panorama: panorama_tex,
                 target: None,
                 external: HashMap::new(),
+                max_anisotropy,
             })
         }
     }
@@ -174,8 +201,11 @@ impl SceneRenderer {
             view_rotation,
             projection,
             panels,
+            popups,
+            shadows,
             outlines,
             reticle,
+            hot_corner,
         } = *pass;
         let smithay_fbo = unsafe {
             self.gl
@@ -212,58 +242,26 @@ impl SceneRenderer {
             gl.bind_vertex_array(Some(self.quad_vao));
         }
 
-        // Far to near so translucent pixels blend over what's behind them.
         let view_proj = projection * view;
-        let mut order: Vec<&PanelDraw> = panels.iter().collect();
-        order.sort_by(|a, b| {
-            let da = (view * a.model.w_axis).z;
-            let db = (view * b.model.w_axis).z;
-            da.total_cmp(&db)
-        });
-        for panel in order {
-            let Some(tex) = NonZeroU32::new(panel.tex_id).map(glow::NativeTexture) else {
-                continue;
-            };
-            let external = self.is_external(tex);
-            let program = match (external, self.programs.panel_external) {
-                (false, _) => self.programs.panel,
-                (true, Some(p)) => p,
-                (true, None) => continue,
-            };
-            let gl = &self.gl;
-            unsafe {
-                gl.use_program(Some(program));
-                set_mat4(gl, program, "u_mvp", &(view_proj * panel.model));
-                set_f32(
-                    gl,
-                    program,
-                    "u_opaque",
-                    if panel.opaque { 1.0 } else { 0.0 },
-                );
-                set_f32(
-                    gl,
-                    program,
-                    "u_y_inverted",
-                    if panel.y_inverted { 1.0 } else { 0.0 },
-                );
-                set_i32(gl, program, "u_tex", 0);
-                gl.active_texture(glow::TEXTURE0);
-                let target = if external {
-                    TEXTURE_EXTERNAL_OES
-                } else {
-                    glow::TEXTURE_2D
-                };
-                gl.bind_texture(target, Some(tex));
-                // Client textures have no mipmaps, and GL's default MIN_FILTER expects them
-                // (incomplete texture -> samples black). Smithay only sets filters when it
-                // draws a texture itself, so set them every time.
-                gl.tex_parameter_i32(target, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-                gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-                gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-                gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
-                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-                gl.bind_texture(target, None);
+        unsafe {
+            self.draw_quads(panels, view, view_proj);
+
+            // Popup shadows sit just above their panel; no depth writes so they never hide
+            // anything, only darken.
+            if !shadows.is_empty() {
+                let gl = &self.gl;
+                gl.depth_mask(false);
+                gl.use_program(Some(self.programs.shadow));
+                gl.bind_vertex_array(Some(self.quad_vao));
+                set_f32(gl, self.programs.shadow, "u_y_inverted", 0.0);
+                for model in shadows {
+                    set_mat4(gl, self.programs.shadow, "u_mvp", &(view_proj * *model));
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                }
+                gl.depth_mask(true);
             }
+
+            self.draw_quads(popups, view, view_proj);
         }
 
         // Borders: depth-tested against panels (nearer panels hide them), no depth writes.
@@ -276,6 +274,17 @@ impl SceneRenderer {
             if let Some(tris) = outline_triangles(outline, projection * view, size_f) {
                 unsafe { self.draw_overlay(&tris, outline.color) };
             }
+        }
+        if let Some(px) = hot_corner {
+            unsafe { self.gl.disable(glow::DEPTH_TEST) };
+            // NDC +y is the top of the final image.
+            let (dx, dy) = (2.0 * px / size_f.x, 2.0 * px / size_f.y);
+            let wedge = [
+                [-1.0, 1.0, -1.0],
+                [-1.0 + dx, 1.0, -1.0],
+                [-1.0, 1.0 - dy, -1.0],
+            ];
+            unsafe { self.draw_overlay(&wedge, [0.2, 0.55, 1.0, 0.85]) };
         }
         if reticle {
             unsafe { self.gl.disable(glow::DEPTH_TEST) };
@@ -310,6 +319,78 @@ impl SceneRenderer {
             }
         }
         Ok(())
+    }
+
+    /// Textured quads, far to near so translucent pixels blend over what's behind them.
+    unsafe fn draw_quads(&mut self, quads: &[PanelDraw], view: Mat4, view_proj: Mat4) {
+        let mut order: Vec<&PanelDraw> = quads.iter().collect();
+        order.sort_by(|a, b| {
+            let da = (view * a.model.w_axis).z;
+            let db = (view * b.model.w_axis).z;
+            da.total_cmp(&db)
+        });
+        unsafe { self.gl.bind_vertex_array(Some(self.quad_vao)) };
+        for quad in order {
+            let Some(tex) = NonZeroU32::new(quad.tex_id).map(glow::NativeTexture) else {
+                continue;
+            };
+            let external = !quad.mipmapped && self.is_external(tex);
+            let program = match (external, self.programs.panel_external) {
+                (false, _) => self.programs.panel,
+                (true, Some(p)) => p,
+                (true, None) => continue,
+            };
+            let gl = &self.gl;
+            unsafe {
+                gl.use_program(Some(program));
+                set_mat4(gl, program, "u_mvp", &(view_proj * quad.model));
+                set_f32(gl, program, "u_opaque", if quad.opaque { 1.0 } else { 0.0 });
+                set_f32(
+                    gl,
+                    program,
+                    "u_y_inverted",
+                    if quad.y_inverted { 1.0 } else { 0.0 },
+                );
+                set_i32(gl, program, "u_tex", 0);
+                gl.active_texture(glow::TEXTURE0);
+                let target = if external {
+                    TEXTURE_EXTERNAL_OES
+                } else {
+                    glow::TEXTURE_2D
+                };
+                gl.bind_texture(target, Some(tex));
+                // Set filters every time: Smithay only sets them when it draws a texture.
+                let min = if quad.mipmapped {
+                    glow::LINEAR_MIPMAP_LINEAR
+                } else {
+                    glow::LINEAR
+                };
+                gl.tex_parameter_i32(target, glow::TEXTURE_MIN_FILTER, min as i32);
+                gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+                gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                if quad.mipmapped && self.max_anisotropy > 1.0 {
+                    gl.tex_parameter_f32(target, TEXTURE_MAX_ANISOTROPY_EXT, self.max_anisotropy);
+                }
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                gl.bind_texture(target, None);
+            }
+        }
+    }
+
+    /// Build the mip chain of one of our composited panel/popup textures (GL_TEXTURE_2D).
+    /// Call inside Smithay's `with_context`.
+    pub fn generate_mipmaps(&self, tex_id: u32) {
+        let Some(tex) = NonZeroU32::new(tex_id).map(glow::NativeTexture) else {
+            return;
+        };
+        let gl = &self.gl;
+        unsafe {
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
     }
 
     /// Draw NDC triangles in a flat, non-premultiplied color.
@@ -406,11 +487,6 @@ impl SceneRenderer {
             gl.bind_texture(glow::TEXTURE_2D, None);
             external
         })
-    }
-
-    /// Forget cached per-texture info (texture names get reused after deletion).
-    pub fn retain_textures(&mut self, live: impl Fn(u32) -> bool) {
-        self.external.retain(|id, _| live(*id));
     }
 }
 

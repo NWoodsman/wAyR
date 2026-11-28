@@ -36,6 +36,14 @@ pub const BORDER_AIM: [f32; 4] = [1.0, 0.9, 0.1, 1.0];
 pub const BORDER_INSERT: [f32; 4] = [0.2, 0.55, 1.0, 1.0];
 pub const BORDER_WIDTH_PX: f32 = 2.0;
 
+/// Popups float in front of their panel (option C): first level lift, extra per level.
+pub const POPUP_LIFT_M: f32 = 0.02;
+pub const POPUP_STEP_M: f32 = 0.008;
+/// Popup shadow on the panel: padding and down-right offset (px), height above panel (m).
+pub const SHADOW_PAD_PX: f32 = 14.0;
+pub const SHADOW_OFFSET_PX: (f32, f32) = (6.0, 8.0);
+pub const SHADOW_LIFT_M: f32 = 0.002;
+
 /// Eye height of the home pose (rostrum 1), meters.
 pub const EYE_HEIGHT: f32 = 1.6;
 /// World height of a panel. Panels are the usable output size in pixels, so this fixes
@@ -120,12 +128,15 @@ pub struct Ray {
     pub dir: Vec3,
 }
 
-/// A panel's placement in the world and its pixel size.
+/// A textured quad's placement in the world and the window-local pixel rectangle it shows.
+/// Window-local = relative to the toplevel surface origin (subsurfaces may be negative).
 #[derive(Debug, Clone, Copy)]
 pub struct PanelGeom {
     pub pose: Pose,
     pub size_m: (f32, f32),
     pub size_px: (i32, i32),
+    /// Window-local position of the quad's top-left pixel.
+    pub origin_px: (i32, i32),
 }
 
 impl PanelGeom {
@@ -157,12 +168,36 @@ impl PanelGeom {
             .filter(|(_, uv)| uv.x.abs() <= 0.5 && uv.y.abs() <= 0.5)
     }
 
-    /// Panel-local uv -> surface pixel coordinates (origin top-left).
+    /// Panel-local uv -> window-local pixel coordinates.
     pub fn surface_point(&self, uv: Vec2) -> (f64, f64) {
         (
-            ((uv.x + 0.5) * self.size_px.0 as f32) as f64,
-            ((0.5 - uv.y) * self.size_px.1 as f32) as f64,
+            ((uv.x + 0.5) * self.size_px.0 as f32) as f64 + self.origin_px.0 as f64,
+            ((0.5 - uv.y) * self.size_px.1 as f32) as f64 + self.origin_px.1 as f64,
         )
+    }
+
+    /// Pixels per meter of this quad.
+    pub fn ppm(&self) -> f32 {
+        self.size_px.1.max(1) as f32 / self.size_m.1.max(1e-6)
+    }
+
+    /// Pose of a window-local pixel rectangle on this quad's plane, `lift` meters in front.
+    pub fn sub_pose(&self, loc_px: (f32, f32), size_px: (f32, f32), lift: f32) -> Pose {
+        let ppm = self.ppm();
+        let center = (loc_px.0 + size_px.0 / 2.0, loc_px.1 + size_px.1 / 2.0);
+        let own_center = (
+            self.origin_px.0 as f32 + self.size_px.0 as f32 / 2.0,
+            self.origin_px.1 as f32 + self.size_px.1 as f32 / 2.0,
+        );
+        let local = Vec3::new(
+            (center.0 - own_center.0) / ppm,
+            -(center.1 - own_center.1) / ppm,
+            lift,
+        );
+        Pose {
+            position: self.pose.position + self.pose.rotation * local,
+            rotation: self.pose.rotation,
+        }
     }
 
     /// World-space corners: top-left, top-right, bottom-right, bottom-left.
@@ -248,7 +283,21 @@ mod tests {
             },
             size_m: (1.6, 0.9),
             size_px: (1600, 900),
+            origin_px: (0, 0),
         }
+    }
+
+    #[test]
+    fn sub_pose_is_offset_on_the_plane() {
+        let p = panel_ahead();
+        // A 100x100 px rect at the panel's top-left corner, lifted 2 cm.
+        let pose = p.sub_pose((0.0, 0.0), (100.0, 100.0), 0.02);
+        let expect = Vec3::new(-0.8 + 0.05, 1.6 + 0.45 - 0.05, -2.0 + 0.02);
+        assert!(
+            (pose.position - expect).length() < 1e-4,
+            "{:?}",
+            pose.position
+        );
     }
 
     #[test]

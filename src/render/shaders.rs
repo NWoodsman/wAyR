@@ -60,6 +60,18 @@ void main() {
 }
 "#;
 
+/// Soft drop shadow over the unit quad: dark in the middle, fading out at the edges.
+pub const SHADOW_FS: &str = r#"#version 300 es
+precision mediump float;
+in vec2 v_uv;
+out vec4 o_color;
+void main() {
+    vec2 d = min(v_uv, 1.0 - v_uv);
+    float edge = smoothstep(0.0, 0.12, min(d.x, d.y));
+    o_color = vec4(0.0, 0.0, 0.0, 0.35 * edge);
+}
+"#;
+
 /// Premultiplied output. `external` samples GL_TEXTURE_EXTERNAL_OES (some dmabufs).
 pub fn panel_fs(external: bool) -> String {
     let (ext, sampler) = if external {

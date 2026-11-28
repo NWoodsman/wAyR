@@ -5,8 +5,8 @@
 //!   focuses the aimed panel, `I` enters Insert, `Escape` releases the pointer lock.
 //!   Clients receive nothing.
 //! - Space3D / Insert: keyboard goes to the focused panel; the host pointer is free and is
-//!   projected onto the focused panel. `Alt+I`, or a double click off the focused panel,
-//!   returns to Navigate.
+//!   projected onto the focused panel. `Alt+I`, a double click in the top-left hot corner,
+//!   or a double click off the focused panel returns to Navigate.
 //!
 //! Key releases reach a client only if the matching press did, so switching modes never
 //! leaves a key stuck down in a client.
@@ -17,7 +17,7 @@
 use glam::{Vec2, Vec3};
 use smithay::{
     backend::input::{ButtonState, KeyState},
-    desktop::WindowSurfaceType,
+    desktop::{PopupManager, WindowSurfaceType, utils::under_from_surface_tree},
     input::{
         keyboard::{FilterResult, Keycode, Keysym},
         pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent},
@@ -54,6 +54,8 @@ pub struct HostModifiers {
 }
 
 const BTN_LEFT: u32 = 0x110;
+/// Insert-mode escape zone: top-left square of the output, in logical px.
+pub const HOT_CORNER_PX: f64 = 32.0;
 /// Max interval between the two clicks of a double click.
 const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 
@@ -224,6 +226,7 @@ impl WayrState {
             }
             InputMode::Navigate => {
                 self.backend.set_shortcuts_inhibit(false);
+                self.dismiss_focused_popups();
                 self.pointer_lock_wanted = true;
                 self.set_pointer_lock(true);
                 // Clients lose the pointer while navigating.
@@ -334,21 +337,42 @@ impl WayrState {
         );
         let ray = self.camera.ray_through(ndc, self.aspect());
         let geoms = self.panel_geometry();
-        let hit = geoms
-            .iter()
-            .find(|(w, _)| *w == focused)
-            .and_then(|(_, g)| g.hit(&ray).map(|(_, uv)| g.surface_point(uv)));
+        let Some((_, panel)) = geoms.iter().find(|(w, _)| *w == focused) else {
+            return;
+        };
 
-        self.insert_pointer_on_panel = hit.is_some();
-        // Windows are mapped at (0, 0), so surface-local == global for the root surface.
-        let (location, under) = match hit {
-            Some((x, y)) => {
-                let p: Point<f64, Logical> = (x, y).into();
-                let under = focused
-                    .surface_under(p, WindowSurfaceType::ALL)
-                    .map(|(s, offset)| (s, offset.to_f64()));
-                (p, under)
+        // Popups float in front of the panel: the nearest popup hit wins, then the panel.
+        // All coordinates are window-local (toplevel surface origin = (0, 0)), which serves
+        // as the pointer's global space while in Insert.
+        let popups = self.popup_geometry(&focused, panel);
+        let popup_hit = popups
+            .iter()
+            .filter_map(|p| p.geom.hit(&ray).map(|(t, uv)| (t, p, uv)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let target = match popup_hit {
+            Some((_, p, uv)) => {
+                let point: Point<f64, Logical> = p.geom.surface_point(uv).into();
+                let under = under_from_surface_tree(
+                    p.popup.wl_surface(),
+                    point,
+                    p.surface_origin,
+                    WindowSurfaceType::ALL,
+                );
+                Some((point, under))
             }
+            None => panel.hit(&ray).map(|(_, uv)| {
+                let point: Point<f64, Logical> = panel.surface_point(uv).into();
+                let under = focused.surface_under(
+                    point,
+                    WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
+                );
+                (point, under)
+            }),
+        };
+
+        self.insert_pointer_on_panel = target.is_some();
+        let (location, under) = match target {
+            Some((point, under)) => (point, under.map(|(s, o)| (s, o.to_f64()))),
             None => (Point::from((-1.0, -1.0)), None),
         };
         if under.is_none() {
@@ -389,11 +413,12 @@ impl WayrState {
                 self.scene_dirty = true;
             }
             (ViewMode::Space3D, InputMode::Insert) => {
-                if self.insert_pointer_on_panel {
+                // The hot corner always belongs to wAyR, even when the panel fills the view.
+                if self.insert_pointer_on_panel && !self.in_hot_corner() {
                     self.last_empty_click = None;
                     self.forward_button(button, button_state, time);
                 } else if button == BTN_LEFT && button_state == ButtonState::Pressed {
-                    // Off the panel: swallow; a double click leaves Insert.
+                    // Hot corner or off the panel: swallow; a double click leaves Insert.
                     let now = std::time::Instant::now();
                     match self.last_empty_click {
                         Some(prev) if now - prev <= DOUBLE_CLICK => {
@@ -419,6 +444,33 @@ impl WayrState {
                 self.forward_button(button, button_state, time);
             }
         }
+    }
+
+    /// Close the focused window's menus/popups and end any popup grab.
+    fn dismiss_focused_popups(&mut self) {
+        let Some(surface) = self
+            .focused
+            .as_ref()
+            .and_then(|w| w.toplevel())
+            .map(|t| t.wl_surface().clone())
+        else {
+            return;
+        };
+        let popups: Vec<_> = PopupManager::popups_for_surface(&surface).collect();
+        for (popup, _) in popups.iter().rev() {
+            let _ = PopupManager::dismiss_popup(&surface, popup);
+        }
+        let serial = SERIAL_COUNTER.next_serial();
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.unset_grab(self, serial, self.elapsed_ms());
+        }
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.unset_grab(self);
+        }
+    }
+
+    pub fn in_hot_corner(&self) -> bool {
+        self.screen_pointer.x < HOT_CORNER_PX && self.screen_pointer.y < HOT_CORNER_PX
     }
 
     fn forward_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
