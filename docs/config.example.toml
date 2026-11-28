@@ -89,3 +89,8 @@ right = ["d", "right"]
 up = ["e"]
 down = ["q"]
 fast = ["shift"]
+
+# Standalone backend (run from a text console). --drm-device / --drm-connector override.
+[drm]
+# device = "/dev/dri/card1"   # default: the GPU that can render and drives a monitor
+# connector = "HDMI-A-1"      # default: the first connected output

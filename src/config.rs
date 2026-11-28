@@ -27,6 +27,17 @@ pub struct ConfigFile {
     pub rostrum: Vec<RostrumSeed>,
     pub rule: Vec<Rule>,
     pub bindings: BindingsConfig,
+    pub drm: DrmConfig,
+}
+
+/// Standalone backend choices (`--drm-device` / `--drm-connector` override these).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct DrmConfig {
+    /// GPU device, e.g. "/dev/dri/card1". Default: the GPU driving a connected monitor.
+    pub device: Option<String>,
+    /// Connector name, e.g. "HDMI-A-1" or "DP-2". Default: the first connected one.
+    pub connector: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

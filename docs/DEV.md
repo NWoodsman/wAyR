@@ -59,6 +59,26 @@ Inside your Wayland session, from `nix develop`:
 cargo run -- --spawn foot
 ```
 
+## Standalone (DRM backend)
+
+wAyR drives a GPU and monitor itself when started from a text console (no
+`WAYLAND_DISPLAY`; or force it with `--backend drm`). It needs an **active local
+session**: log in on a TTY with the keyboard attached to the machine, not over SSH.
+
+```sh
+# on the console (Ctrl+Alt+F2), in the repo:
+nix develop -c cargo run --release -- --spawn 'waybar & foot' > ~/wayr-drm.log 2>&1
+```
+
+- The log goes to a file because the console is hidden while wAyR runs; read it over SSH.
+- **Ctrl+Alt+BackSpace** quits. **Ctrl+Alt+F1…F12** switch consoles (wAyR pauses and
+  resumes when you come back).
+- GPU: the boot GPU if it can render and drives a connected monitor, else the first GPU
+  that does. Override with `--drm-device /dev/dri/cardN`; pick the output with
+  `--drm-connector HDMI-A-1` (or `[drm]` in the config). Candidates are logged.
+- Keyboard layout: `XKB_DEFAULT_LAYOUT` / `XKB_DEFAULT_VARIANT` / `XKB_DEFAULT_OPTIONS`.
+- In Navigate, the first click captures the mouse for mouselook; Escape frees it.
+
 ## Fallback: RDP
 
 `scripts/dev-remote.sh` serves a fixed-size weston desktop over RDP (no live resize; see

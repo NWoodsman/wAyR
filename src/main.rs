@@ -18,17 +18,29 @@ use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 use crate::state::WayrState;
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, ValueEnum)]
 enum BackendKind {
+    /// Nested inside another compositor if WAYLAND_DISPLAY is set, else standalone.
+    Auto,
     /// Window inside a host Wayland compositor, locally or over waypipe (development).
     Nested,
+    /// Standalone on a GPU and monitor, from a text console (logind/seatd session).
+    Drm,
 }
 
 #[derive(Debug, Parser)]
 #[command(version, about = "wAyR: a 3D spatial Wayland compositor")]
 struct Cli {
-    #[arg(long, value_enum, default_value = "nested")]
+    #[arg(long, value_enum, default_value = "auto")]
     backend: BackendKind,
+
+    /// Standalone: the GPU device, e.g. /dev/dri/card1 (default: the one driving a monitor).
+    #[arg(long)]
+    drm_device: Option<std::path::PathBuf>,
+
+    /// Standalone: the connector, e.g. HDMI-A-1 (default: the first connected one).
+    #[arg(long)]
+    drm_connector: Option<String>,
 
     /// Start in 3D space (default) or the flat 2D desktop.
     #[arg(long, value_enum, default_value = "3d")]
@@ -59,8 +71,26 @@ fn main() -> Result<()> {
         None => config::Config::default(),
     };
 
-    let mut state = match cli.backend {
-        BackendKind::Nested => backend::nested::init(&mut event_loop, display, config)?,
+    let kind = match cli.backend {
+        BackendKind::Auto if std::env::var_os("WAYLAND_DISPLAY").is_some() => BackendKind::Nested,
+        BackendKind::Auto => BackendKind::Drm,
+        other => other,
+    };
+    let mut state = match kind {
+        BackendKind::Drm => {
+            let choice = backend::drm::DrmChoice {
+                device: cli
+                    .drm_device
+                    .clone()
+                    .or_else(|| config.file.drm.device.clone().map(Into::into)),
+                connector: cli
+                    .drm_connector
+                    .clone()
+                    .or_else(|| config.file.drm.connector.clone()),
+            };
+            backend::drm::init(&mut event_loop, display, config, choice)?
+        }
+        _ => backend::nested::init(&mut event_loop, display, config)?,
     };
     if let Some(path) = config_path {
         state.watch_config(&event_loop.handle(), path);

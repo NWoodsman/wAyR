@@ -36,14 +36,14 @@ use smithay::{
         egl::{EGLContext, EGLDisplay},
         input::{Axis, AxisSource, ButtonState, KeyState},
         renderer::{
-            Bind, ExportMem, Frame as _, ImportDma, Renderer as _, Texture as _, TextureMapping,
+            Bind, ExportMem, Frame as _, ImportDma, Renderer as _, TextureMapping,
             damage::OutputDamageTracker,
-            gles::{GlesRenderer, GlesTarget, GlesTexture},
+            gles::{GlesRenderer, GlesTarget},
             sync::SyncPoint,
-            utils::{draw_render_elements, import_surface_tree},
+            utils::draw_render_elements,
         },
     },
-    desktop::{Space, Window, layer_map_for_output, space::render_output},
+    desktop::{Space, Window, space::render_output},
     input::{keyboard::Keycode, pointer::AxisFrame},
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -54,8 +54,8 @@ use smithay::{
         },
         wayland_server::Display,
     },
-    utils::{DeviceFd, Logical, Point, Rectangle, Transform},
-    wayland::{dmabuf::DmabufFeedbackBuilder, shell::wlr_layer::Layer as WlrLayer},
+    utils::{DeviceFd, Rectangle, Transform},
+    wayland::dmabuf::DmabufFeedbackBuilder,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -117,26 +117,12 @@ use smithay_client_toolkit::{
     },
 };
 
-use super::Backend;
+use super::{Backend, frame};
 use crate::{
     cursor::CursorRenderElement,
-    render::{Outline, PanelDraw, Panorama, ScenePass, SceneRenderer},
-    scene::{self, Camera, InputMode, PanelGeom, ViewMode},
-    state::{PopupGeom, WayrState},
-};
-use smithay::{
-    backend::renderer::{
-        Color32F, Offscreen,
-        element::{
-            AsRenderElements, Kind,
-            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-        },
-    },
-    reexports::wayland_server::{
-        Resource as _, backend::ObjectId as ServerObjectId,
-        protocol::wl_surface::WlSurface as ServerSurface,
-    },
-    utils::{Buffer, Physical, Scale, Size},
+    render::{PanelDraw, Panorama, ScenePass, SceneRenderer},
+    scene::{Camera, ViewMode},
+    state::WayrState,
 };
 
 const CLEAR_COLOR: [f32; 4] = [0.08, 0.08, 0.1, 1.0];
@@ -229,7 +215,7 @@ pub struct NestedData {
     renderer: GlesRenderer,
     scene: SceneRenderer,
     /// Composited panel/popup textures, by root wl_surface.
-    tree_textures: HashMap<ServerObjectId, GlesTexture>,
+    tree_textures: frame::TextureCache,
     swapchain: Swapchain<GbmAllocator<DeviceFd>>,
     presentation: Presentation,
     /// Slots attached to the host and not yet released, by wl_buffer id.
@@ -540,8 +526,7 @@ pub fn init(
         )
         .map_err(|e| anyhow::anyhow!("host connection source: {e}"))?;
 
-    let Backend::Nested(data) = &state.backend;
-    data.flush();
+    state.backend.flush();
     Ok(state)
 }
 
@@ -608,7 +593,9 @@ fn choose_modifiers(host_formats: &[(u32, u64)], renderer: &GlesRenderer) -> Vec
 // --- Event pump ----------------------------------------------------------------------
 
 fn dispatch_host(state: &mut WayrState) {
-    let Backend::Nested(data) = &mut state.backend;
+    let Backend::Nested(data) = &mut state.backend else {
+        return;
+    };
 
     let result = (|| -> Result<()> {
         data.queue.dispatch_pending(&mut data.host)?;
@@ -637,7 +624,9 @@ fn dispatch_host(state: &mut WayrState) {
 fn handle_host_event(state: &mut WayrState, event: HostEvent) {
     match event {
         HostEvent::Configure { size } => {
-            let Backend::Nested(data) = &mut state.backend;
+            let Backend::Nested(data) = &mut state.backend else {
+                return;
+            };
             let size = size.unwrap_or(data.size);
             let first = !data.configured;
             data.configured = true;
@@ -661,12 +650,16 @@ fn handle_host_event(state: &mut WayrState, event: HostEvent) {
         }
         HostEvent::Close => state.loop_signal.stop(),
         HostEvent::Frame => {
-            let Backend::Nested(data) = &mut state.backend;
+            let Backend::Nested(data) = &mut state.backend else {
+                return;
+            };
             data.frame_pending = false;
             render(state, false);
         }
         HostEvent::BufferReleased(id) => {
-            let Backend::Nested(data) = &mut state.backend;
+            let Backend::Nested(data) = &mut state.backend else {
+                return;
+            };
             data.in_flight.retain(|(buf, _)| *buf != id);
         }
         HostEvent::Key {
@@ -706,23 +699,30 @@ fn render(state: &mut WayrState, force_commit: bool) {
     state.update_layout();
     state.update_visibility();
     {
-        let Backend::Nested(data) = &mut state.backend;
+        let Backend::Nested(data) = &mut state.backend else {
+            return;
+        };
         if !data.configured || (data.frame_pending && !force_commit) {
             return;
         }
         // The 3D pass has no damage tracking: only redraw when something changed.
         if space3d && !state.scene_dirty && !force_commit {
             schedule_idle_redraw(data);
-            send_frame_callbacks(state, time);
+            {
+                let output = data_output(state);
+                frame::send_frame_callbacks(state, &output, time);
+            }
             return;
         }
     }
     // Needs the whole state, so gather it before borrowing the backend.
     let inputs = space3d.then(|| {
         state.scene_dirty = false;
-        SceneInputs::gather(state)
+        frame::SceneInputs::gather(state)
     });
-    let Backend::Nested(data) = &mut state.backend;
+    let Backend::Nested(data) = &mut state.backend else {
+        return;
+    };
 
     let slot = match data.swapchain.acquire() {
         Ok(Some(slot)) => slot,
@@ -755,58 +755,18 @@ fn render(state: &mut WayrState, force_commit: bool) {
         .get_pointer()
         .map(|p| p.current_location())
         .unwrap_or_default();
-    // 2D: cursor at the pointer. 3D: at the host pointer when it's free (unlocked or
-    // Insert); hidden behind the reticle while locked.
-    let cursor_at = match &inputs {
-        None => Some(pointer_pos),
-        Some(i) => i.cursor_at,
-    };
-    let mut cursor_elements = match cursor_at {
-        Some(pos) => state.cursor.render_elements(&mut data.renderer, pos, 1.0),
-        None => Vec::new(),
-    };
-    // Layer surfaces (Waybar, launchers): in 3D the overlay, top and bottom layers are a
-    // HUD over the scene (Waybar defaults to the bottom layer); a background layer
-    // (wallpaper) would cover the scene, so it only shows in 2D.
-    if inputs.is_some() {
-        cursor_elements.extend(layer_elements(
-            &mut data.renderer,
-            &data.output,
-            &[WlrLayer::Overlay, WlrLayer::Top, WlrLayer::Bottom],
-        ));
-    }
-    let hud = [WlrLayer::Overlay, WlrLayer::Top];
-    // Desktop2D with a chosen window: draw just that window (with its popups) between the
-    // layers, instead of the whole Space where every window shares the same position.
-    let shown_2d = state.desktop_window.as_ref().filter(|_| inputs.is_none());
-    if shown_2d.is_some() {
-        cursor_elements.extend(layer_elements(&mut data.renderer, &data.output, &hud));
-    }
-    if let Some(window) = shown_2d {
-        let location =
-            state.space.element_location(window).unwrap_or_default() - window.geometry().loc;
-        cursor_elements.extend(AsRenderElements::<GlesRenderer>::render_elements::<
-            CursorRenderElement<GlesRenderer>,
-        >(
-            window,
-            &mut data.renderer,
-            location.to_physical_precise_round(1.0),
-            Scale::from(1.0),
-            1.0,
-        ));
-        cursor_elements.extend(layer_elements(
-            &mut data.renderer,
-            &data.output,
-            &[WlrLayer::Bottom, WlrLayer::Background],
-        ));
-    }
-    let spaces: Vec<&Space<Window>> = if shown_2d.is_some() {
-        Vec::new()
-    } else {
-        vec![&state.space]
-    };
+    let cursor_elements = frame::overlay_elements(
+        &mut data.renderer,
+        &data.output,
+        &mut state.cursor,
+        &state.space,
+        state.desktop_window.as_ref(),
+        pointer_pos,
+        inputs.as_ref(),
+    );
+    let spaces: [&Space<Window>; 0] = [];
     let (panels, popups) = match &inputs {
-        Some(i) => build_quads(data, i),
+        Some(i) => frame::build_quads(&mut data.renderer, &data.scene, &mut data.tree_textures, i),
         None => (Vec::new(), Vec::new()),
     };
 
@@ -897,7 +857,10 @@ fn render(state: &mut WayrState, force_commit: bool) {
         _ => {
             // Nothing changed: don't commit, but keep clients' frame callbacks ticking.
             schedule_idle_redraw(data);
-            send_frame_callbacks(state, time);
+            {
+                let output = data_output(state);
+                frame::send_frame_callbacks(state, &output, time);
+            }
             return;
         }
     };
@@ -984,7 +947,10 @@ fn render(state: &mut WayrState, force_commit: bool) {
     data.frame_pending = true;
     data.flush();
 
-    send_frame_callbacks(state, time);
+    {
+        let output = data_output(state);
+        frame::send_frame_callbacks(state, &output, time);
+    }
 }
 
 /// The host-side wl_buffer for a swapchain slot, created once per slot.
@@ -1025,194 +991,6 @@ fn host_dmabuf_buffer(
     Some(buffer)
 }
 
-/// Everything the 3D pass needs from `WayrState` (camera excluded).
-struct SceneInputs {
-    geoms: Vec<(Window, PanelGeom)>,
-    /// Popups of all panels, floating in front of them.
-    popups: Vec<PopupGeom>,
-    /// Unit-quad models of the popups' shadows.
-    shadows: Vec<glam::Mat4>,
-    outlines: Vec<Outline>,
-    reticle: bool,
-    hot_corner: bool,
-    /// Where to draw the pointer cursor, if visible.
-    cursor_at: Option<Point<f64, Logical>>,
-}
-
-impl SceneInputs {
-    fn gather(state: &WayrState) -> Self {
-        // Hidden panels are culled: no compositing, drawing, or aiming.
-        let mut geoms = state.panel_geometry();
-        geoms.retain(|(w, _)| !state.hidden.contains(w));
-        let navigate = state.input_mode == InputMode::Navigate;
-        let locked = navigate && state.pointer_locked;
-
-        let mut outlines = Vec::new();
-        let outline = |window: &Window, color| {
-            geoms
-                .iter()
-                .find(|(w, _)| w == window)
-                .map(|(_, g)| Outline {
-                    corners: g.corners(),
-                    color,
-                    width_px: state.config.file.colors.border_width_px,
-                })
-        };
-        if let Some(focused) = &state.focused {
-            let color = if navigate {
-                state.config.focus
-            } else {
-                state.config.insert
-            };
-            outlines.extend(outline(focused, color));
-        }
-        if locked
-            && let Some(aimed) = state.aimed_panel(&geoms)
-            && Some(&aimed) != state.focused.as_ref()
-        {
-            outlines.extend(outline(&aimed, state.config.aim));
-        }
-
-        tracing::trace!(
-            panels = geoms.len(),
-            outlines = outlines.len(),
-            focused = state.focused.is_some(),
-            "scene inputs"
-        );
-        let mut popups = Vec::new();
-        let mut shadows = Vec::new();
-        for (window, panel) in &geoms {
-            for popup in state.popup_geometry(window, panel) {
-                let pad = scene::SHADOW_PAD_PX;
-                let (ox, oy) = scene::SHADOW_OFFSET_PX;
-                let (x, y) = (popup.geom.origin_px.0 as f32, popup.geom.origin_px.1 as f32);
-                let (w, h) = (popup.geom.size_px.0 as f32, popup.geom.size_px.1 as f32);
-                let size = (w + 2.0 * pad, h + 2.0 * pad);
-                let pose = panel.sub_pose((x - pad + ox, y - pad + oy), size, scene::SHADOW_LIFT_M);
-                let ppm = panel.ppm();
-                shadows.push(pose.model((size.0 / ppm, size.1 / ppm)));
-                popups.push(popup);
-            }
-        }
-        Self {
-            geoms,
-            popups,
-            shadows,
-            outlines,
-            reticle: locked,
-            hot_corner: state.input_mode == InputMode::Insert && state.in_hot_corner(),
-            cursor_at: (!locked).then_some(state.screen_pointer),
-        }
-    }
-}
-
-// ObjectId's interior mutability (alive flag) isn't part of Hash/Eq.
-#[allow(clippy::mutable_key_type)]
-/// Composite every panel (toplevel + subsurfaces) and every popup tree into textures and
-/// pair them with their placement. Textures are cached per surface and get mipmaps.
-fn build_quads(data: &mut NestedData, inputs: &SceneInputs) -> (Vec<PanelDraw>, Vec<PanelDraw>) {
-    let mut used = HashSet::new();
-    let mut quad = |data: &mut NestedData,
-                    surface: &ServerSurface,
-                    surface_origin: Point<i32, Logical>,
-                    geom: &PanelGeom| {
-        let bbox = Rectangle::new(geom.origin_px.into(), geom.size_px.into());
-        let tex = composite_tree(
-            &mut data.renderer,
-            &mut data.tree_textures,
-            &mut used,
-            surface,
-            surface_origin,
-            bbox,
-        )?;
-        let scene = &data.scene;
-        let _ = data
-            .renderer
-            .with_context(|_| scene.generate_mipmaps(tex.tex_id()));
-        Some(PanelDraw {
-            tex_id: tex.tex_id(),
-            y_inverted: tex.is_y_inverted(),
-            opaque: false,
-            model: geom.model(),
-            mipmapped: true,
-        })
-    };
-
-    let panels = inputs
-        .geoms
-        .iter()
-        .filter_map(|(window, geom)| {
-            let surface = window.toplevel()?.wl_surface().clone();
-            quad(data, &surface, (0, 0).into(), geom)
-        })
-        .collect();
-    let popups = inputs
-        .popups
-        .iter()
-        .filter_map(|p| quad(data, p.popup.wl_surface(), p.surface_origin, &p.geom))
-        .collect();
-    data.tree_textures.retain(|id, _| used.contains(id));
-    (panels, popups)
-}
-
-// ObjectId's interior mutability (alive flag) isn't part of Hash/Eq.
-#[allow(clippy::mutable_key_type)]
-/// Render one surface tree (no popups) into a cached texture covering `bbox`
-/// (window-local), with the tree's root surface at `surface_origin`.
-fn composite_tree(
-    renderer: &mut GlesRenderer,
-    cache: &mut HashMap<ServerObjectId, GlesTexture>,
-    used: &mut HashSet<ServerObjectId>,
-    surface: &ServerSurface,
-    surface_origin: Point<i32, Logical>,
-    bbox: Rectangle<i32, Logical>,
-) -> Option<GlesTexture> {
-    let key = surface.id();
-    used.insert(key.clone());
-    let buffer_size: Size<i32, Buffer> = (bbox.size.w, bbox.size.h).into();
-    let mut tex = match cache.get(&key) {
-        Some(t) if t.size() == buffer_size => t.clone(),
-        _ => {
-            let t: GlesTexture =
-                Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, buffer_size)
-                    .map_err(|err| tracing::warn!(?err, "failed to allocate panel texture"))
-                    .ok()?;
-            cache.insert(key, t.clone());
-            t
-        }
-    };
-
-    if let Err(err) = import_surface_tree(renderer, surface) {
-        tracing::warn!(?err, "failed to import client buffer");
-    }
-    let location = (surface_origin - bbox.loc)
-        .to_f64()
-        .to_physical(1.0)
-        .to_i32_round();
-    let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-        render_elements_from_surface_tree(renderer, surface, location, 1.0, 1.0, Kind::Unspecified);
-
-    let size: Size<i32, Physical> = (bbox.size.w, bbox.size.h).into();
-    let full = Rectangle::from_size(size);
-    let result = (|| -> Result<SyncPoint> {
-        let mut target = renderer.bind(&mut tex)?;
-        let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
-        frame.clear(Color32F::new(0.0, 0.0, 0.0, 0.0), &[full])?;
-        draw_render_elements(&mut frame, 1.0, &elements, &[full])?;
-        Ok(frame.finish()?)
-    })();
-    match result {
-        Ok(sync) => {
-            let _ = sync.wait();
-            Some(tex)
-        }
-        Err(err) => {
-            tracing::warn!(?err, "failed to composite surface tree");
-            None
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_scene(
     renderer: &mut GlesRenderer,
@@ -1222,7 +1000,7 @@ fn render_scene(
     camera: &Camera,
     panels: &[PanelDraw],
     popups: &[PanelDraw],
-    inputs: &SceneInputs,
+    inputs: &frame::SceneInputs,
     cursor: &[CursorRenderElement<GlesRenderer>],
 ) -> Result<SyncPoint> {
     let mut frame = renderer.render(target, size.into(), Transform::Normal)?;
@@ -1257,67 +1035,15 @@ fn schedule_idle_redraw(data: &mut NestedData) {
     let res = data
         .loop_handle
         .insert_source(Timer::from_duration(IDLE_REDRAW), |_, _, state| {
-            let Backend::Nested(data) = &mut state.backend;
-            data.idle_redraw_scheduled = false;
+            if let Backend::Nested(data) = &mut state.backend {
+                data.idle_redraw_scheduled = false;
+            }
             render(state, false);
             TimeoutAction::Drop
         });
     if let Err(err) = res {
         tracing::error!(?err, "failed to schedule redraw");
     }
-}
-
-/// Render elements for the given layers of `output`, front to back.
-fn layer_elements(
-    renderer: &mut GlesRenderer,
-    output: &Output,
-    layers: &[WlrLayer],
-) -> Vec<CursorRenderElement<GlesRenderer>> {
-    let map = layer_map_for_output(output);
-    let mut elements = Vec::new();
-    for &layer in layers {
-        for surface in map.layers_on(layer).rev() {
-            let Some(geo) = map.layer_geometry(surface) else {
-                continue;
-            };
-            elements.extend(AsRenderElements::<GlesRenderer>::render_elements::<
-                CursorRenderElement<GlesRenderer>,
-            >(
-                surface,
-                renderer,
-                geo.loc.to_physical_precise_round(1.0),
-                Scale::from(1.0),
-                1.0,
-            ));
-        }
-    }
-    elements
-}
-
-fn send_frame_callbacks(state: &mut WayrState, time: u32) {
-    let watchdog = state.watchdog_due(time);
-    let Backend::Nested(data) = &state.backend;
-    let output = data.output.clone();
-    let time = Duration::from_millis(time as u64);
-    for window in state.space.elements() {
-        if !watchdog && state.hidden.contains(window) {
-            continue;
-        }
-        window.send_frame(&output, time, Some(Duration::ZERO), |_, _| {
-            Some(output.clone())
-        });
-    }
-    // Layers: everything in 2D; in 3D everything but the background is shown.
-    let space3d = state.view == ViewMode::Space3D;
-    for layer in layer_map_for_output(&output).layers() {
-        if space3d && layer.layer() == WlrLayer::Background {
-            continue;
-        }
-        layer.send_frame(&output, time, Some(Duration::ZERO), |_, _| {
-            Some(output.clone())
-        });
-    }
-    state.cursor.send_frames(&output, time);
 }
 
 // --- sctk handlers (host side) ------------------------------------------------------------
@@ -1819,3 +1545,10 @@ delegate_shm!(HostState);
 delegate_relative_pointer!(HostState);
 delegate_pointer_constraints!(HostState);
 delegate_registry!(HostState);
+
+fn data_output(state: &WayrState) -> Output {
+    match &state.backend {
+        Backend::Nested(data) => data.output.clone(),
+        Backend::Drm(data) => data.output.clone(),
+    }
+}

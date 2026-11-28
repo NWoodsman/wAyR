@@ -59,6 +59,8 @@ enum KeyAction {
     Intercept,
     /// A bound action; rostrum actions carry the slot (0 = rostrum 1, 9 = rostrum 10).
     Run(Action, Option<usize>),
+    SwitchVt(i32),
+    Quit,
 }
 
 impl WayrState {
@@ -123,6 +125,19 @@ impl WayrState {
             |state, modifiers, keysym| {
                 // Layout's Latin symbol if it has one (so `I` works on non-Latin layouts).
                 let sym = keysym.raw_latin_sym_or_raw_current_sym();
+                // Always ours: Ctrl+Alt+Fn switches VTs (the keymap turns them into
+                // XF86Switch_VT_n), Ctrl+Alt+BackSpace quits.
+                if pressed {
+                    let modified = keysym.modified_sym().raw();
+                    if (0x1008_FE01..=0x1008_FE0C).contains(&modified) {
+                        action = KeyAction::SwitchVt((modified - 0x1008_FE00) as i32);
+                        return FilterResult::Intercept(());
+                    }
+                    if modifiers.ctrl && modifiers.alt && sym == Some(Keysym::BackSpace) {
+                        action = KeyAction::Quit;
+                        return FilterResult::Intercept(());
+                    }
+                }
                 action = state.classify_key(code, sym, pressed, modifiers);
                 tracing::debug!(
                     code,
@@ -141,8 +156,17 @@ impl WayrState {
             },
         );
 
-        if let KeyAction::Run(action, slot) = action {
-            self.run_action(action, slot);
+        match action {
+            KeyAction::Run(action, slot) => self.run_action(action, slot),
+            KeyAction::SwitchVt(vt) => {
+                self.held_keys.clear();
+                self.backend.change_vt(vt);
+            }
+            KeyAction::Quit => {
+                tracing::info!("Ctrl+Alt+BackSpace: quitting");
+                self.loop_signal.stop();
+            }
+            KeyAction::Forward | KeyAction::Intercept => {}
         }
     }
 
@@ -246,8 +270,8 @@ impl WayrState {
     /// (`pointer_locked`); unlocking takes effect immediately.
     pub fn set_pointer_lock(&mut self, lock: bool) {
         self.backend.set_pointer_lock(lock);
-        if !lock {
-            self.pointer_locked = false;
+        if !lock || self.backend.pointer_lock_is_immediate() {
+            self.pointer_locked = lock;
         }
     }
 
