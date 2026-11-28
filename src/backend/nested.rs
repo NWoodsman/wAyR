@@ -673,6 +673,7 @@ fn render(state: &mut WayrState, force_commit: bool) {
     let time = state.elapsed_ms();
     let space3d = state.view == ViewMode::Space3D;
     state.tick(); // held movement keys -> camera motion -> scene_dirty
+    state.update_layout();
     state.update_visibility();
     {
         let Backend::Nested(data) = &mut state.backend;

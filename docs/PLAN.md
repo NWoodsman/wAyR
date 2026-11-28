@@ -374,7 +374,7 @@ longer needed now that the winit backend is gone, and can be removed.
 | **M1** ✅ | 3D pipeline: offscreen FBO, camera, panels as quads, equirect panorama | Windows float in front of a panorama |
 | **M2** ✅ | Space3D state: WASD + mouselook, reticle, picking, 1–2 px aim outline, frustum-culling visibility (hidden-window throttling) | Fly around, see the aimed panel outlined, off-screen clients throttle |
 | **M3** ✅ | Rostrums: (config seeding → M7), `Ctrl+Shift+N` bind, `Ctrl+N` fly with tweens, window → `(digit, index)` assignment, state file | `Ctrl+N` flies smoothly, new windows land on the current rostrum |
-| **M4** | Layouts per rostrum: grid / radial / stack, animated cycling and reflow | Hotkey reflows a rostrum's panels |
+| **M4** ✅ | Layouts per rostrum: **free** (new window at the center ray, fixed in space), **tile** (attach to the nearest tile edge on a sphere around the rostrum, arcing overhead), **row** (pack around the circle, compress gaps, then stack rows); `Ctrl+L` cycles, animated reflow; `Alt+\` opens a terminal (`Alt+Enter` launcher in M6) | `Ctrl+L` reflows a rostrum's panels |
 | **M5** | Desktop2D state: separate bindings, hotkey or click to enter, pull-to-frustum tween, 2D handoff and back, other panels suspended | Seamless in/out when nested, typing works in 2D |
 | **M6** | HUD: layer-shell (overlay in 3D, exclusive zone in 2D → panel size), xdg-output, foreign-toplevel, ext-workspace ↔ rostrums | Waybar works in both states |
 | **M7** | Config hot-reload and remappable bindings | Edit config → live change |

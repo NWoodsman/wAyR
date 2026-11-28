@@ -3,7 +3,9 @@
 //! - Desktop2D: plain desktop input to the window under the pointer.
 //! - Space3D / Navigate: WASD/arrows + QE move, mouse looks (host pointer locked), left
 //!   click focuses the aimed panel, `I` enters Insert, `Escape` releases the pointer lock,
-//!   `Ctrl+N` flies to rostrum N, `Ctrl+Shift+N` binds it to the current view.
+//!   `Ctrl+N` flies to rostrum N, `Ctrl+Shift+N` binds it to the current view, `Ctrl+L`
+//!   cycles the current rostrum's layout, `Alt+\` opens a terminal, `Alt+Backspace`
+//!   closes the panel under the reticle (the nearest hit).
 //!   Clients receive nothing.
 //! - Host shortcuts are inhibited whenever wayr has control (Insert, or Navigate after a
 //!   click); Escape in Navigate returns pointer and keyboard to the host.
@@ -89,6 +91,9 @@ enum KeyAction {
     /// Slot index (0 = rostrum 1, 9 = rostrum 10).
     BindRostrum(usize),
     FlyRostrum(usize),
+    CycleLayout,
+    SpawnTerminal,
+    CloseAimed,
 }
 
 impl WayrState {
@@ -192,6 +197,9 @@ impl WayrState {
                     self.scene_dirty = true;
                 }
             }
+            KeyAction::CycleLayout => self.cycle_layout(),
+            KeyAction::SpawnTerminal => self.spawn_terminal(),
+            KeyAction::CloseAimed => self.close_aimed(),
             KeyAction::Forward | KeyAction::Intercept => {}
         }
     }
@@ -226,6 +234,11 @@ impl WayrState {
             (ViewMode::Space3D, InputMode::Navigate) => match code {
                 _ if is_i && self.focused.is_some() => KeyAction::EnterInsert,
                 _ if sym == Some(Keysym::Escape) => KeyAction::ReleaseLock,
+                _ if modifiers.ctrl && matches!(sym, Some(Keysym::l | Keysym::L)) => {
+                    KeyAction::CycleLayout
+                }
+                _ if alt && sym == Some(Keysym::backslash) => KeyAction::SpawnTerminal,
+                _ if alt && sym == Some(Keysym::BackSpace) => KeyAction::CloseAimed,
                 // Digits by position, so Shift (which turns 1 into !) doesn't matter.
                 c if modifiers.ctrl && crate::rostrum::slot_for_key(c).is_some() => {
                     let slot = crate::rostrum::slot_for_key(c).unwrap_or(0);
@@ -246,6 +259,18 @@ impl WayrState {
             self.forwarded_keys.insert(code);
         }
         action
+    }
+
+    /// Alt+Backspace: ask the panel under the reticle to close (the client may confirm).
+    fn close_aimed(&mut self) {
+        let geoms = self.panel_geometry();
+        let Some(window) = self.aimed_panel(&geoms) else {
+            return;
+        };
+        tracing::info!(id = ?self.window_id(&window), "closing aimed window");
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.send_close();
+        }
     }
 
     /// Ask the backend to lock (or free) the host pointer. Lock is confirmed asynchronously

@@ -2,14 +2,14 @@
 //! in slot N, `Ctrl+N` flies there. Slot 1 starts at home; keys 1–9 are slots 1–9 and key 0
 //! is slot 10. New windows join the current rostrum and are laid out around its view ray.
 //!
-//! Bound poses persist in `$XDG_STATE_HOME/wayr/rostrums` (one `slot x y z yaw pitch` line
-//! each). The compositor owns this file; the user config (M7) only seeds it.
+//! Bound poses persist in `$XDG_STATE_HOME/wayr/rostrums` (one `slot x y z yaw pitch layout`
+//! line each). The compositor owns this file; the user config (M7) only seeds it.
 
 use std::{path::PathBuf, time::Instant};
 
 use glam::Vec3;
 
-use crate::scene::Camera;
+use crate::scene::{Camera, layout::LayoutKind};
 
 pub const SLOTS: usize = 10;
 /// Seconds for a flight between rostrums.
@@ -36,6 +36,7 @@ impl Pose {
 pub struct Rostrums {
     /// Index 0 = slot 1 … index 9 = slot 10 (key 0).
     slots: [Option<Pose>; SLOTS],
+    layouts: [LayoutKind; SLOTS],
     /// The rostrum new windows join: the last one bound or flown to.
     pub current: usize,
     flight: Option<Flight>,
@@ -51,16 +52,19 @@ struct Flight {
 impl Rostrums {
     pub fn load() -> Self {
         let mut slots = [None; SLOTS];
+        let mut layouts = [LayoutKind::default(); SLOTS];
         slots[0] = Some(Pose::of(&Camera::home()));
         let path = state_path();
         if let Some(text) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
-            for (slot, pose) in text.lines().filter_map(parse_line) {
+            for (slot, pose, layout) in text.lines().filter_map(parse_line) {
                 slots[slot] = Some(pose);
+                layouts[slot] = layout;
             }
             tracing::info!(path = ?path, "loaded rostrums");
         }
         Self {
             slots,
+            layouts,
             current: 0,
             flight: None,
             path,
@@ -69,6 +73,16 @@ impl Rostrums {
 
     pub fn get(&self, slot: usize) -> Option<Pose> {
         self.slots.get(slot).copied().flatten()
+    }
+
+    pub fn layout(&self, slot: usize) -> LayoutKind {
+        self.layouts[slot]
+    }
+
+    pub fn cycle_layout(&mut self, slot: usize) -> LayoutKind {
+        self.layouts[slot] = self.layouts[slot].next();
+        self.save();
+        self.layouts[slot]
     }
 
     /// Store `pose` in `slot` and make it current.
@@ -132,7 +146,7 @@ impl Rostrums {
             .slots
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| p.map(|p| format_line(i, &p)))
+            .filter_map(|(i, p)| p.map(|p| format_line(i, &p, self.layouts[i])))
             .collect();
         let res = path
             .parent()
@@ -161,22 +175,29 @@ fn state_path() -> Option<PathBuf> {
     Some(base.join("wayr/rostrums"))
 }
 
-fn format_line(slot: usize, p: &Pose) -> String {
+fn format_line(slot: usize, p: &Pose, layout: LayoutKind) -> String {
     format!(
-        "{} {} {} {} {} {}\n",
+        "{} {} {} {} {} {} {}\n",
         slot_name(slot),
         p.position.x,
         p.position.y,
         p.position.z,
         p.yaw,
-        p.pitch
+        p.pitch,
+        layout.name()
     )
 }
 
-fn parse_line(line: &str) -> Option<(usize, Pose)> {
-    let v: Vec<f32> = line
-        .split_whitespace()
-        .map(str::parse)
+fn parse_line(line: &str) -> Option<(usize, Pose, LayoutKind)> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let (numbers, layout) = match words.len() {
+        6 => (&words[..], LayoutKind::default()),
+        7 => (&words[..6], LayoutKind::from_name(words[6])?),
+        _ => return None,
+    };
+    let v: Vec<f32> = numbers
+        .iter()
+        .map(|w| w.parse())
         .collect::<Result<_, _>>()
         .ok()?;
     let [n, x, y, z, yaw, pitch] = v[..] else {
@@ -190,6 +211,7 @@ fn parse_line(line: &str) -> Option<(usize, Pose)> {
             yaw,
             pitch,
         },
+        layout,
     ))
 }
 
@@ -213,9 +235,14 @@ mod tests {
             yaw: 0.5,
             pitch: -0.1,
         };
-        let line = format_line(9, &p);
-        assert!(line.starts_with("10 "));
-        assert_eq!(parse_line(line.trim()), Some((9, p)));
+        let line = format_line(9, &p, LayoutKind::Tile);
+        assert!(line.starts_with("10 ") && line.trim_end().ends_with(" tile"));
+        assert_eq!(parse_line(line.trim()), Some((9, p, LayoutKind::Tile)));
+        // M3 files have no layout column.
+        assert_eq!(
+            parse_line("2 0 0 0 0 0").map(|l| l.2),
+            Some(LayoutKind::Free)
+        );
         assert_eq!(parse_line("11 0 0 0 0 0"), None);
         assert_eq!(parse_line("garbage"), None);
     }
@@ -224,6 +251,7 @@ mod tests {
     fn flight_turns_the_short_way() {
         let mut r = Rostrums {
             slots: [None; SLOTS],
+            layouts: [LayoutKind::default(); SLOTS],
             current: 0,
             flight: None,
             path: None,

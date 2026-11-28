@@ -2,6 +2,7 @@ mod backend;
 mod cursor;
 mod handlers;
 mod input;
+mod layout;
 mod render;
 mod rostrum;
 mod scene;
@@ -50,7 +51,7 @@ fn main() -> Result<()> {
     tracing::info!(socket = ?state.socket_name, view = ?state.view, "listening");
 
     if let Some(cmd) = &cli.spawn {
-        spawn(&state, cmd);
+        state.spawn(cmd);
     }
 
     event_loop.run(None, &mut state, |state| {
@@ -63,19 +64,6 @@ fn main() -> Result<()> {
     })?;
 
     Ok(())
-}
-
-fn spawn(state: &WayrState, cmd: &str) {
-    // Run through the shell so quoting and arguments behave as on a command line.
-    match std::process::Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
-        .env("WAYLAND_DISPLAY", &state.socket_name)
-        .spawn()
-    {
-        Ok(_) => tracing::info!(cmd, "spawned client"),
-        Err(err) => tracing::error!(cmd, ?err, "failed to spawn client"),
-    }
 }
 
 fn init_logging() {

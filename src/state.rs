@@ -66,6 +66,12 @@ pub struct WayrState {
     pub rostrums: Rostrums,
     /// Which rostrum (slot index) each window belongs to; set when it maps.
     pub window_rostrum: HashMap<Window, usize>,
+    /// Free/tile placements, current layout targets, running reflow tweens.
+    pub placements: HashMap<Window, crate::layout::Placement>,
+    pub targets: HashMap<Window, scene::Pose>,
+    pub tweens: HashMap<Window, crate::layout::Tween>,
+    /// Panel poses for this frame (see `update_layout`).
+    pub layout_cache: Vec<(Window, PanelGeom)>,
     /// Something visible changed since the last presented 3D frame.
     pub scene_dirty: bool,
     /// Panels outside the view: suspended, left the output, watchdog-only frame callbacks.
@@ -148,6 +154,10 @@ impl WayrState {
             panels: Vec::new(),
             rostrums: Rostrums::load(),
             window_rostrum: HashMap::new(),
+            placements: HashMap::new(),
+            targets: HashMap::new(),
+            tweens: HashMap::new(),
+            layout_cache: Vec::new(),
             scene_dirty: true,
             hidden: HashSet::new(),
             last_watchdog_ms: 0,
@@ -193,50 +203,9 @@ impl WayrState {
 
     /// World placement of every mapped panel, in `self.panels` order. A panel shows the
     /// window's surface tree without popups (its bbox: toplevel + subsurfaces).
-    /// Each rostrum's windows sit on an arc around its position, centered on its view
-    /// direction (yaw only; panels stay upright). Layout choice per rostrum comes in M4.
+    /// World placement of every mapped panel, as of the last `update_layout()`.
     pub fn panel_geometry(&self) -> Vec<(Window, PanelGeom)> {
-        let Some(output) = self.usable_area() else {
-            return Vec::new();
-        };
-        let ppm = output.size.h.max(1) as f32 / scene::PANEL_HEIGHT_M;
-        let mut out = Vec::with_capacity(self.panels.len());
-        for slot in 0..crate::rostrum::SLOTS {
-            let sized: Vec<(Window, smithay::utils::Rectangle<i32, Logical>)> = self
-                .panels
-                .iter()
-                .filter(|w| self.rostrum_of(w) == slot)
-                .map(|w| (w.clone(), w.bbox()))
-                .filter(|(_, bbox)| bbox.size.w > 0 && bbox.size.h > 0)
-                .collect();
-            if sized.is_empty() {
-                continue;
-            }
-            let pose = self
-                .rostrums
-                .get(slot)
-                .unwrap_or_else(|| crate::rostrum::Pose::of(&Camera::home()));
-            let widths: Vec<f32> = sized.iter().map(|(_, b)| b.size.w as f32 / ppm).collect();
-            let poses = scene::arc_layout(
-                &widths,
-                pose.position,
-                pose.yaw,
-                scene::ARC_RADIUS_M,
-                scene::ARC_GAP_M,
-            );
-            out.extend(sized.into_iter().zip(poses).map(|((w, bbox), pose)| {
-                (
-                    w,
-                    PanelGeom {
-                        pose,
-                        size_m: (bbox.size.w as f32 / ppm, bbox.size.h as f32 / ppm),
-                        size_px: (bbox.size.w, bbox.size.h),
-                        origin_px: (bbox.loc.x, bbox.loc.y),
-                    },
-                )
-            }));
-        }
-        out
+        self.layout_cache.clone()
     }
 
     /// The rostrum (slot index) a window belongs to.
@@ -301,6 +270,25 @@ impl WayrState {
         let ray = self.camera.ray_through(glam::Vec2::ZERO, self.aspect());
         let only: Vec<PanelGeom> = geoms.iter().map(|(_, g)| *g).collect();
         scene::raycast(&only, &ray).map(|i| geoms[i].0.clone())
+    }
+
+    /// Run a command through the shell, as a client of this compositor.
+    pub fn spawn(&self, cmd: &str) {
+        match std::process::Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .spawn()
+        {
+            Ok(_) => tracing::info!(cmd, "spawned client"),
+            Err(err) => tracing::error!(cmd, ?err, "failed to spawn client"),
+        }
+    }
+
+    /// Alt+\: a terminal (`$TERMINAL`, else foot).
+    pub fn spawn_terminal(&self) {
+        let terminal = std::env::var("TERMINAL").unwrap_or_else(|_| "foot".into());
+        self.spawn(&terminal);
     }
 
     pub fn elapsed_ms(&self) -> u32 {

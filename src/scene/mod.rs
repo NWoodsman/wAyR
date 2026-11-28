@@ -2,6 +2,8 @@
 //!
 //! World: right-handed, Y up, -Z forward, meters (docs/PLAN.md §1).
 
+pub mod layout;
+
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec4};
 
 /// Which state the compositor is in (docs/PLAN.md §2.3, §2.4).
