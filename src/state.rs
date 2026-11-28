@@ -64,6 +64,11 @@ pub struct WayrState {
     /// Toplevels in creation order (stable panel slots; Space order changes on raise).
     pub panels: Vec<Window>,
     pub rostrums: Rostrums,
+    pub config: crate::config::Config,
+    /// Keeps the config file watcher alive.
+    pub config_watcher: Option<notify::RecommendedWatcher>,
+    /// Windows whose `[[rule]]`s were checked (once, when they first show).
+    pub ruled: HashSet<Window>,
     /// Which rostrum (slot index) each window belongs to; set when it maps.
     pub window_rostrum: HashMap<Window, usize>,
     /// Free/tile placements, current layout targets, running reflow tweens.
@@ -135,6 +140,7 @@ impl WayrState {
     pub fn new(
         event_loop: &mut EventLoop<WayrState>,
         display: Display<WayrState>,
+        config: crate::config::Config,
         backend: Backend,
     ) -> anyhow::Result<Self> {
         let dh = display.handle();
@@ -168,9 +174,19 @@ impl WayrState {
             space: Space::default(),
             popups: PopupManager::default(),
             view: ViewMode::Space3D,
-            camera: Camera::home(),
             panels: Vec::new(),
-            rostrums: Rostrums::load(),
+            rostrums: {
+                let mut r = Rostrums::load();
+                r.apply_config(&config.seeds, config.default_layout);
+                r
+            },
+            camera: Camera {
+                fov_y: config.file.camera.fov_y.to_radians(),
+                ..Camera::home()
+            },
+            config,
+            config_watcher: None,
+            ruled: HashSet::new(),
             window_rostrum: HashMap::new(),
             placements: HashMap::new(),
             targets: HashMap::new(),
@@ -353,16 +369,14 @@ impl WayrState {
         }
     }
 
-    /// Alt+\: a terminal (`$TERMINAL`, else foot).
+    /// The `terminal` action: `[commands] terminal`, `$TERMINAL`, else foot.
     pub fn spawn_terminal(&self) {
-        let terminal = std::env::var("TERMINAL").unwrap_or_else(|_| "foot".into());
-        self.spawn(&terminal);
+        self.spawn(&self.config.terminal());
     }
 
-    /// Alt+Enter: an app launcher (`$WAYR_LAUNCHER`, else rofi).
+    /// The `launcher` action: `[commands] launcher`, `$WAYR_LAUNCHER`, else rofi.
     pub fn spawn_launcher(&self) {
-        let launcher = std::env::var("WAYR_LAUNCHER").unwrap_or_else(|_| "rofi -show drun".into());
-        self.spawn(&launcher);
+        self.spawn(&self.config.launcher());
     }
 
     pub fn elapsed_ms(&self) -> u32 {

@@ -34,12 +34,13 @@ impl Panorama {
         })
     }
 
-    /// `WAYR_PANORAMA` if set and loadable, else the procedural test environment.
-    pub fn from_env_or_default() -> Self {
-        if let Some(path) = std::env::var_os("WAYR_PANORAMA") {
-            match Self::load(Path::new(&path)) {
+    /// `WAYR_PANORAMA`, else the configured image, else the procedural test environment.
+    pub fn from_env_or(configured: Option<&Path>) -> Self {
+        let env = std::env::var_os("WAYR_PANORAMA").map(std::path::PathBuf::from);
+        if let Some(path) = env.as_deref().or(configured) {
+            match Self::load(path) {
                 Ok(p) => return p,
-                Err(err) => tracing::error!(?err, "falling back to the test panorama"),
+                Err(err) => tracing::error!(?err, ?path, "falling back to the test panorama"),
             }
         }
         Self::test_pattern(2048, 1024)

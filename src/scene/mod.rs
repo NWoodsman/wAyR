@@ -26,17 +26,7 @@ pub enum InputMode {
     Insert,
 }
 
-/// Mouselook sensitivity, radians per (unaccelerated) pointer unit. Config in M7.
-pub const LOOK_SENSITIVITY: f32 = 0.0021;
-/// Walking speed, m/s (x3 with Shift).
-pub const MOVE_SPEED: f32 = 1.5;
 const MAX_PITCH: f32 = 89f32.to_radians();
-
-/// Panel border colors (straight alpha) and width. Config in M7.
-pub const BORDER_FOCUS: [f32; 4] = [1.0, 0.55, 0.0, 1.0];
-pub const BORDER_AIM: [f32; 4] = [1.0, 0.9, 0.1, 1.0];
-pub const BORDER_INSERT: [f32; 4] = [0.2, 0.55, 1.0, 1.0];
-pub const BORDER_WIDTH_PX: f32 = 2.0;
 
 /// Popups float in front of their panel (option C): first level lift, extra per level.
 pub const POPUP_LIFT_M: f32 = 0.02;
@@ -48,9 +38,6 @@ pub const SHADOW_LIFT_M: f32 = 0.002;
 
 /// Eye height of the home pose (rostrum 1), meters.
 pub const EYE_HEIGHT: f32 = 1.6;
-/// World height of a panel. Panels are the usable output size in pixels, so this fixes
-/// pixels-per-meter. Temporary until config (M7).
-pub const PANEL_HEIGHT_M: f32 = 0.9;
 /// Default arc layout around home (M4 replaces this with per-rostrum layouts).
 pub const ARC_RADIUS_M: f32 = 1.4;
 pub const ARC_GAP_M: f32 = 0.08;
@@ -107,9 +94,10 @@ impl Camera {
         }
     }
 
-    pub fn look(&mut self, dx: f32, dy: f32) {
-        self.yaw -= dx * LOOK_SENSITIVITY;
-        self.pitch = (self.pitch - dy * LOOK_SENSITIVITY).clamp(-MAX_PITCH, MAX_PITCH);
+    /// Mouse look; `sensitivity` in radians per mouse count.
+    pub fn look(&mut self, dx: f32, dy: f32, sensitivity: f32) {
+        self.yaw -= dx * sensitivity;
+        self.pitch = (self.pitch - dy * sensitivity).clamp(-MAX_PITCH, MAX_PITCH);
     }
 
     /// Move in the yaw-only frame: x = right, y = up (world), z = forward.
@@ -383,7 +371,7 @@ mod tests {
     #[test]
     fn looking_away_misses() {
         let mut cam = Camera::home();
-        cam.look(1500.0, 0.0); // ~180 degrees
+        cam.look(1500.0, 0.0, 0.0021); // ~180 degrees
         let ray = cam.ray_through(Vec2::ZERO, 1.0);
         assert!(raycast(&[panel_ahead()], &ray).is_none());
     }

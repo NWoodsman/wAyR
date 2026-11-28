@@ -9,8 +9,11 @@ clap = { version = "4.6.10", features = ["derive"] }
 glam = "0.34.3"
 glow = "0.18.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+notify = { version = "8", default-features = false }
+serde = { version = "1", features = ["derive"] }
 smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop", "renderer_gl", "backend_egl", "backend_drm", "backend_gbm", "backend_libinput", "backend_udev", "backend_session_libseat", "use_system_lib"] }
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["xkbcommon"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 xcursor = "0.3"

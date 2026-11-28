@@ -14,7 +14,7 @@ use smithay::desktop::Window;
 use crate::{
     rostrum::{self, SLOTS},
     scene::{
-        self, Camera, PanelGeom, Pose, Ray,
+        Camera, PanelGeom, Pose, Ray,
         layout::{self as geo, LayoutKind, Tile},
     },
     state::WayrState,
@@ -44,7 +44,8 @@ impl WayrState {
             self.layout_cache.clear();
             return;
         };
-        let ppm = output.size.h.max(1) as f32 / scene::PANEL_HEIGHT_M;
+        let ppm = output.size.h.max(1) as f32 / self.config.file.panels.height_m.max(0.05);
+        let spacing = self.spacing();
         // Where each panel is shown right now: the start of any new tween.
         let shown: HashMap<Window, Pose> = self
             .layout_cache
@@ -55,6 +56,7 @@ impl WayrState {
         let look = self.camera.rotation();
         let now = Instant::now();
 
+        self.apply_rules();
         let mut out: Vec<(Window, PanelGeom)> = Vec::with_capacity(self.panels.len());
         for slot in 0..SLOTS {
             let windows: Vec<(
@@ -75,6 +77,19 @@ impl WayrState {
                 .get(slot)
                 .unwrap_or_else(|| rostrum::Pose::of(&Camera::home()));
             let kind = self.rostrums.layout(slot);
+            // New windows go where you're looking when they open on the rostrum you're at;
+            // sent elsewhere (a rule), they go to the center of that rostrum's view.
+            let (ray, look) = if slot == self.rostrums.current {
+                (ray, look)
+            } else {
+                let view = Camera {
+                    position: anchor.position,
+                    yaw: anchor.yaw,
+                    pitch: anchor.pitch,
+                    ..self.camera
+                };
+                (view.ray_through(Vec2::ZERO, self.aspect()), view.rotation())
+            };
             let sizes: Vec<(f32, f32)> = windows
                 .iter()
                 .map(|(_, b)| (b.size.w as f32 / ppm, b.size.h as f32 / ppm))
@@ -85,7 +100,7 @@ impl WayrState {
                     for (w, _) in &windows {
                         self.placements.remove(w);
                     }
-                    geo::row_layout(&sizes, anchor.position, anchor.yaw)
+                    geo::row_layout(&sizes, anchor.position, anchor.yaw, spacing)
                 }
                 LayoutKind::Tile => self.tile_targets(&windows, &sizes, &shown, &ray, anchor),
                 LayoutKind::Free => Vec::new(), // placed one by one below
@@ -102,7 +117,7 @@ impl WayrState {
                             let p = shown
                                 .get(&window)
                                 .copied()
-                                .unwrap_or_else(|| geo::free_pose(&ray, look, &placed));
+                                .unwrap_or_else(|| geo::free_pose(&ray, look, &placed, spacing));
                             self.placements.insert(window.clone(), Placement::Free(p));
                             p
                         }
@@ -144,6 +159,7 @@ impl WayrState {
         ray: &Ray,
         anchor: rostrum::Pose,
     ) -> Vec<Pose> {
+        let spacing = self.spacing();
         let mut tiles: Vec<Tile> = windows
             .iter()
             .filter_map(|(w, _)| match self.placements.get(w) {
@@ -162,14 +178,19 @@ impl WayrState {
                         let dir = shown
                             .get(w)
                             .map(|p| (p.position - anchor.position).normalize_or(Vec3::NEG_Z))
-                            .unwrap_or_else(|| ray_on_sphere(ray, anchor.position));
-                        let t = geo::attach_tile(&tiles, geo::angles_of(dir, anchor.yaw), size_m);
+                            .unwrap_or_else(|| ray_on_sphere(ray, anchor.position, spacing.radius));
+                        let t = geo::attach_tile(
+                            &tiles,
+                            geo::angles_of(dir, anchor.yaw),
+                            size_m,
+                            spacing,
+                        );
                         tiles.push(t);
                         t
                     }
                 };
                 self.placements.insert(w.clone(), Placement::Tile(tile));
-                geo::tile_pose(anchor.position, anchor.yaw, &tile)
+                geo::tile_pose(anchor.position, anchor.yaw, &tile, spacing)
             })
             .collect()
     }
@@ -206,6 +227,47 @@ impl WayrState {
         geo::lerp_pose(&tween.from, &target, t)
     }
 
+    /// `[[rule]]`s send a window to a rostrum once, when it first shows (its app id and
+    /// title are set by then).
+    fn apply_rules(&mut self) {
+        self.ruled.retain(|w| self.panels.contains(w));
+        for window in self.panels.clone() {
+            if window.bbox().size.w <= 0 || !self.ruled.insert(window.clone()) {
+                continue;
+            }
+            let Some(toplevel) = window.toplevel() else {
+                continue;
+            };
+            let (app_id, title) =
+                smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+                    states
+                        .data_map
+                        .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                        .map(|d| {
+                            let d = d.lock().unwrap();
+                            (
+                                d.app_id.clone().unwrap_or_default(),
+                                d.title.clone().unwrap_or_default(),
+                            )
+                        })
+                        .unwrap_or_default()
+                });
+            if let Some(slot) = self.config.rule_for(&app_id, &title) {
+                tracing::info!(app_id, rostrum = rostrum::slot_name(slot), "window rule");
+                self.window_rostrum.insert(window, slot);
+            }
+        }
+    }
+
+    /// Panel spacing from the config.
+    pub fn spacing(&self) -> geo::Spacing {
+        let p = &self.config.file.panels;
+        geo::Spacing {
+            radius: p.radius_m.max(0.2),
+            gap: p.gap_m.max(0.0),
+        }
+    }
+
     /// Ctrl+L: next layout for the current rostrum.
     pub fn cycle_layout(&mut self) {
         let slot = self.rostrums.current;
@@ -221,10 +283,10 @@ impl WayrState {
 
 /// Direction from `center` to where `ray` crosses the tile sphere (the camera may have
 /// walked off the rostrum point); the ray's own direction if it misses.
-fn ray_on_sphere(ray: &Ray, center: Vec3) -> Vec3 {
+fn ray_on_sphere(ray: &Ray, center: Vec3, radius: f32) -> Vec3 {
     let oc = ray.origin - center;
     let b = oc.dot(ray.dir);
-    let c = oc.length_squared() - geo::TILE_RADIUS_M * geo::TILE_RADIUS_M;
+    let c = oc.length_squared() - radius * radius;
     let disc = b * b - c;
     if disc < 0.0 {
         return ray.dir;

@@ -42,13 +42,26 @@ impl LayoutKind {
     }
 }
 
-/// Distance along the ray for a free window.
-pub const FREE_DISTANCE_M: f32 = ARC_RADIUS_M;
+/// Panel spacing (config `[panels]`): `radius` is the free-window distance from the camera
+/// and the tile/row distance from the rostrum point; `gap` separates row neighbors (tiles
+/// use half of it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spacing {
+    pub radius: f32,
+    pub gap: f32,
+}
+
+impl Default for Spacing {
+    fn default() -> Self {
+        Self {
+            radius: ARC_RADIUS_M,
+            gap: ARC_GAP_M,
+        }
+    }
+}
+
 /// A free window placed onto an existing one sits this far in front of it.
 pub const FREE_NUDGE_M: f32 = 0.05;
-/// Tile sphere radius and the gap between tiles.
-pub const TILE_RADIUS_M: f32 = ARC_RADIUS_M;
-pub const TILE_GAP_M: f32 = 0.04;
 /// Tiles stop short of the poles.
 const TILE_MAX_PITCH: f32 = 1.3;
 /// Row mode: the narrowest gap before a new row starts.
@@ -56,11 +69,11 @@ pub const ROW_MIN_GAP_M: f32 = 0.01;
 
 /// Free placement: along the ray at a fixed distance, or just in front of the first panel
 /// the ray hits before that. Faces back along the ray (toward the viewer).
-pub fn free_pose(ray: &Ray, look: Quat, panels: &[PanelGeom]) -> Pose {
-    let mut distance = FREE_DISTANCE_M;
+pub fn free_pose(ray: &Ray, look: Quat, panels: &[PanelGeom], s: Spacing) -> Pose {
+    let mut distance = s.radius;
     if let Some(i) = raycast(panels, ray)
         && let Some((t, _)) = panels[i].hit(ray)
-        && t < FREE_DISTANCE_M + FREE_NUDGE_M
+        && t < s.radius + FREE_NUDGE_M
     {
         distance = (t - FREE_NUDGE_M).max(0.3);
     }
@@ -79,10 +92,10 @@ pub struct Tile {
 }
 
 /// World pose of a tile around `center`, whose frame is turned by `base_yaw`.
-pub fn tile_pose(center: Vec3, base_yaw: f32, tile: &Tile) -> Pose {
+pub fn tile_pose(center: Vec3, base_yaw: f32, tile: &Tile, s: Spacing) -> Pose {
     let rotation = Quat::from_euler(EulerRot::YXZ, base_yaw + tile.yaw, tile.pitch, 0.0);
     Pose {
-        position: center + rotation * Vec3::new(0.0, 0.0, -TILE_RADIUS_M),
+        position: center + rotation * Vec3::new(0.0, 0.0, -s.radius),
         rotation,
     }
 }
@@ -100,23 +113,24 @@ fn dir_of(yaw: f32, pitch: f32) -> Vec3 {
 }
 
 /// Yaw span of `width` meters at `pitch` on the sphere (latitude circles shrink).
-fn yaw_span(width: f32, pitch: f32) -> f32 {
-    width / (TILE_RADIUS_M * pitch.cos().max(0.2))
+fn yaw_span(width: f32, pitch: f32, radius: f32) -> f32 {
+    width / (radius * pitch.cos().max(0.2))
 }
 
 /// Place a new tile of `size_m` aimed at `dir` (relative frame, from the rostrum point):
 /// next to the existing tile edge nearest that direction, or at `dir` itself when there
 /// are no tiles yet. Slots that would overlap another tile are skipped.
-pub fn attach_tile(tiles: &[Tile], dir: (f32, f32), size_m: (f32, f32)) -> Tile {
+pub fn attach_tile(tiles: &[Tile], dir: (f32, f32), size_m: (f32, f32), s: Spacing) -> Tile {
     let target = dir_of(dir.0, dir.1);
     let (w, h) = size_m;
+    let (r, gap) = (s.radius, s.gap / 2.0);
     let mut candidates: Vec<(f32, Tile)> = Vec::new();
     for t in tiles {
         let (tw, th) = t.size_m;
-        let dyaw = yaw_span(tw / 2.0, t.pitch);
-        let dpitch = (th / 2.0) / TILE_RADIUS_M;
-        let step_yaw = yaw_span(tw / 2.0 + TILE_GAP_M + w / 2.0, t.pitch);
-        let step_pitch = (th / 2.0 + TILE_GAP_M + h / 2.0) / TILE_RADIUS_M;
+        let dyaw = yaw_span(tw / 2.0, t.pitch, r);
+        let dpitch = (th / 2.0) / r;
+        let step_yaw = yaw_span(tw / 2.0 + gap + w / 2.0, t.pitch, r);
+        let step_pitch = (th / 2.0 + gap + h / 2.0) / r;
         // (edge midpoint, neighbor center) for right, left, top, bottom.
         let sides = [
             ((t.yaw - dyaw, t.pitch), (t.yaw - step_yaw, t.pitch)),
@@ -136,7 +150,7 @@ pub fn attach_tile(tiles: &[Tile], dir: (f32, f32), size_m: (f32, f32)) -> Tile 
     candidates
         .into_iter()
         .map(|(_, t)| t)
-        .find(|c| tiles.iter().all(|t| !tiles_overlap(c, t)))
+        .find(|c| tiles.iter().all(|t| !tiles_overlap(c, t, r)))
         .unwrap_or(Tile {
             yaw: dir.0,
             pitch: dir.1.clamp(-TILE_MAX_PITCH, TILE_MAX_PITCH),
@@ -144,20 +158,20 @@ pub fn attach_tile(tiles: &[Tile], dir: (f32, f32), size_m: (f32, f32)) -> Tile 
         })
 }
 
-fn tiles_overlap(a: &Tile, b: &Tile) -> bool {
+fn tiles_overlap(a: &Tile, b: &Tile, radius: f32) -> bool {
     let tol = 0.9; // neighbors exactly one step apart don't count
     let pitch = (a.pitch + b.pitch) / 2.0;
     let dyaw = (a.yaw - b.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
         - std::f32::consts::PI;
-    let dx = dyaw.abs() * TILE_RADIUS_M * pitch.cos();
-    let dy = (a.pitch - b.pitch).abs() * TILE_RADIUS_M;
+    let dx = dyaw.abs() * radius * pitch.cos();
+    let dy = (a.pitch - b.pitch).abs() * radius;
     dx < tol * (a.size_m.0 + b.size_m.0) / 2.0 && dy < tol * (a.size_m.1 + b.size_m.1) / 2.0
 }
 
 /// Row mode around `center`, centered on `facing`. Rows fill the full circle, shrinking
-/// gaps from `ARC_GAP_M` down to `ROW_MIN_GAP_M`; the next row goes above.
-pub fn row_layout(sizes_m: &[(f32, f32)], center: Vec3, facing: f32) -> Vec<Pose> {
-    let circumference = std::f32::consts::TAU * ARC_RADIUS_M;
+/// gaps from `s.gap` down to `ROW_MIN_GAP_M`; the next row goes above.
+pub fn row_layout(sizes_m: &[(f32, f32)], center: Vec3, facing: f32, s: Spacing) -> Vec<Pose> {
+    let circumference = std::f32::consts::TAU * s.radius;
     let mut poses = Vec::with_capacity(sizes_m.len());
     let mut rest = sizes_m;
     let mut lift = 0.0;
@@ -173,15 +187,15 @@ pub fn row_layout(sizes_m: &[(f32, f32)], center: Vec3, facing: f32) -> Vec<Pose
         }
         let (row, next) = rest.split_at(n);
         // Normal gap while the row (plus one closing gap) fits; then share what's left.
-        let gap = if width + n as f32 * ARC_GAP_M <= circumference {
-            ARC_GAP_M
+        let gap = if width + n as f32 * s.gap <= circumference {
+            s.gap
         } else {
             ((circumference - width) / n as f32).max(ROW_MIN_GAP_M)
         };
         let widths: Vec<f32> = row.iter().map(|s| s.0).collect();
         let row_center = center + Vec3::Y * lift;
-        poses.extend(arc_layout(&widths, row_center, facing, ARC_RADIUS_M, gap));
-        lift += row.iter().map(|s| s.1).fold(0.0, f32::max) + ARC_GAP_M;
+        poses.extend(arc_layout(&widths, row_center, facing, s.radius, gap));
+        lift += row.iter().map(|size| size.1).fold(0.0, f32::max) + s.gap;
         rest = next;
     }
     poses
@@ -205,6 +219,10 @@ mod tests {
     use super::*;
 
     const SIZE: (f32, f32) = (1.6, 0.9);
+    const S: Spacing = Spacing {
+        radius: ARC_RADIUS_M,
+        gap: ARC_GAP_M,
+    };
 
     #[test]
     fn layout_cycle() {
@@ -219,16 +237,17 @@ mod tests {
             origin: Vec3::ZERO,
             dir: Vec3::NEG_Z,
         };
-        let first = free_pose(&ray, Quat::IDENTITY, &[]);
-        assert!((first.position - Vec3::new(0.0, 0.0, -FREE_DISTANCE_M)).length() < 1e-5);
+        let s = Spacing::default();
+        let first = free_pose(&ray, Quat::IDENTITY, &[], s);
+        assert!((first.position - Vec3::new(0.0, 0.0, -s.radius)).length() < 1e-5);
         let panel = PanelGeom {
             pose: first,
             size_m: SIZE,
             size_px: (1600, 900),
             origin_px: (0, 0),
         };
-        let second = free_pose(&ray, Quat::IDENTITY, &[panel]);
-        let expect = FREE_DISTANCE_M - FREE_NUDGE_M;
+        let second = free_pose(&ray, Quat::IDENTITY, &[panel], s);
+        let expect = s.radius - FREE_NUDGE_M;
         assert!(
             (second.position.z + expect).abs() < 1e-4,
             "{:?}",
@@ -244,31 +263,31 @@ mod tests {
 
     #[test]
     fn tile_attaches_to_nearest_edge() {
-        let first = attach_tile(&[], (0.0, 0.0), SIZE);
+        let first = attach_tile(&[], (0.0, 0.0), SIZE, S);
         assert_eq!((first.yaw, first.pitch), (0.0, 0.0));
         // Aim a little right of the first tile's right edge (right = smaller yaw).
-        let right = attach_tile(&[first], (-0.7, 0.0), SIZE);
+        let right = attach_tile(&[first], (-0.7, 0.0), SIZE, S);
         assert!(right.yaw < -1.0 && right.pitch == 0.0, "{right:?}");
         // Aim above: the new tile goes on top, tilted toward the rostrum point.
-        let top = attach_tile(&[first, right], (0.0, 0.5), SIZE);
+        let top = attach_tile(&[first, right], (0.0, 0.5), SIZE, S);
         assert!(top.yaw == 0.0 && top.pitch > 0.6, "{top:?}");
-        let pose = tile_pose(Vec3::ZERO, 0.0, &top);
+        let pose = tile_pose(Vec3::ZERO, 0.0, &top, S);
         let normal = pose.rotation * Vec3::Z;
         assert!(
             normal.dot(-pose.position.normalize()) > 0.999,
             "faces the center"
         );
         // Aiming at the first tile's right edge again skips the occupied slot.
-        let next = attach_tile(&[first, right, top], (-0.6, 0.0), SIZE);
-        assert!(!tiles_overlap(&next, &right) && !tiles_overlap(&next, &first));
+        let next = attach_tile(&[first, right, top], (-0.6, 0.0), SIZE, S);
+        assert!(!tiles_overlap(&next, &right, S.radius) && !tiles_overlap(&next, &first, S.radius));
     }
 
     #[test]
     fn row_packs_then_compresses_then_wraps() {
         let circ = std::f32::consts::TAU * ARC_RADIUS_M; // ~8.8 m: 5 panels of 1.6 m
-        let five = row_layout(&[SIZE; 5], Vec3::ZERO, 0.0);
+        let five = row_layout(&[SIZE; 5], Vec3::ZERO, 0.0, S);
         assert!(five.iter().all(|p| p.position.y.abs() < 1e-5), "one row");
-        let six = row_layout(&[SIZE; 6], Vec3::ZERO, 0.0);
+        let six = row_layout(&[SIZE; 6], Vec3::ZERO, 0.0, S);
         assert!(6.0 * 1.6 > circ);
         assert_eq!(
             six.iter().filter(|p| p.position.y > 0.5).count(),
@@ -276,7 +295,7 @@ mod tests {
             "sixth wraps up"
         );
         // Two panels keep the normal gap: chord between centers ~ (1.6 + gap) of arc.
-        let two = row_layout(&[SIZE; 2], Vec3::ZERO, 0.0);
+        let two = row_layout(&[SIZE; 2], Vec3::ZERO, 0.0, S);
         let arc = (two[0].position.angle_between(two[1].position)) * ARC_RADIUS_M;
         assert!((arc - (1.6 + ARC_GAP_M)).abs() < 1e-3, "{arc}");
     }

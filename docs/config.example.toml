@@ -1,0 +1,91 @@
+# wAyR configuration: copy to ~/.config/wayr/config.toml (or pass --config PATH).
+#
+# Every section and key is optional; anything left out keeps the default shown here.
+# The file is reloaded as soon as it is saved. If it has an error, the error is logged
+# and the previous configuration stays in effect. wAyR never writes this file.
+
+[camera]
+fov_y = 70.0             # vertical field of view, degrees
+move_speed = 1.5         # meters per second
+fast_multiplier = 3.0    # speed factor while a `fast` key is held
+look_sensitivity = 0.12  # degrees per mouse count
+
+[environment]
+# Equirectangular panorama (read at startup; WAYR_PANORAMA overrides). Without one,
+# a test environment is drawn (red marker = forward).
+panorama = "~/Pictures/pano.jpg"
+
+[panels]
+height_m = 0.9           # height of a window panel; its width follows the screen
+radius_m = 1.4           # free: distance from the camera; tile/row: from the rostrum point
+gap_m = 0.08             # gap between row neighbors (tiles use half)
+default_layout = "free"  # free | tile | row, for rostrums that haven't chosen (Ctrl+L)
+
+[colors]
+focus = "#ff8c00"        # focused window (Navigate)
+aim = "#ffe61a"          # window under the reticle
+insert = "#338cff"       # focused window in Insert mode
+border_width_px = 2.0
+
+[commands]
+# terminal = "foot"          # default: $TERMINAL, else foot
+# launcher = "rofi -show drun"  # default: $WAYR_LAUNCHER, else rofi
+
+# Rostrums to start with. A rostrum you bind at runtime (Ctrl+Shift+N) overrides these;
+# runtime binds live in ~/.local/state/wayr/rostrums. Rostrum 1 defaults to home.
+# yaw: degrees, 0 looks down -Z (the red marker), positive turns left; pitch: up.
+#
+# [[rostrum]]
+# number = 2
+# position = [0.0, 1.6, -6.0]
+# yaw = 0.0
+# pitch = 0.0
+# layout = "row"
+
+# Send windows to a rostrum when they open. app_id must match exactly; title matches
+# if it contains the text. The first matching rule wins.
+#
+# [[rule]]
+# app_id = "firefox"
+# rostrum = 2
+
+# Key bindings per state, merged over the defaults below: binding the same combo
+# replaces it, and the action "none" unbinds it.
+#
+# Keys are xkb keysym names, matched on the key's unshifted symbol (so "Ctrl+Shift+L"
+# names the L key). "{digit}" is any digit key by position, for the rostrum actions;
+# 0 is rostrum 10. Modifiers: Ctrl, Alt, Shift, Super.
+#
+# Actions: insert, navigate, release-pointer, toggle-2d, rostrum-go, rostrum-bind,
+#          layout-cycle, terminal, launcher, close, "exec <command>", none
+[bindings.navigate]       # 3D, looking around (keys never reach apps)
+"I" = "insert"
+"Escape" = "release-pointer"
+"Alt+F" = "toggle-2d"
+"Ctrl+{digit}" = "rostrum-go"
+"Ctrl+Shift+{digit}" = "rostrum-bind"
+"Ctrl+L" = "layout-cycle"
+"Alt+Backslash" = "terminal"
+"Alt+Return" = "launcher"
+"Alt+BackSpace" = "close"
+# "Alt+B" = "exec foot -e btop"
+
+[bindings.insert]         # 3D, typing into the focused window (unbound keys go to it)
+"Alt+I" = "navigate"
+"Alt+F" = "toggle-2d"
+
+[bindings.desktop2d]      # 2D (unbound keys go to the window)
+"Alt+F" = "toggle-2d"
+# "Super+{digit}" = "rostrum-go"   # leave 2D and fly
+
+# Movement keys are physical positions, named as on a US keyboard (letters, digits,
+# punctuation, up/down/left/right, space, tab, home/end, pageup/pagedown, shift,
+# ctrl, alt).
+[bindings.movement]
+forward = ["w", "up"]
+back = ["s", "down"]
+left = ["a", "left"]
+right = ["d", "right"]
+up = ["e"]
+down = ["q"]
+fast = ["shift"]

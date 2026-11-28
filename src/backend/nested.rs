@@ -335,6 +335,7 @@ impl NestedData {
 pub fn init(
     event_loop: &mut EventLoop<'static, WayrState>,
     display: Display<WayrState>,
+    config: crate::config::Config,
 ) -> Result<WayrState> {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() {
         bail!(
@@ -405,7 +406,7 @@ pub fn init(
     let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }.context("creating EGL display")?;
     let context = EGLContext::new(&egl_display).context("creating EGL context")?;
     let mut renderer = unsafe { GlesRenderer::new(context) }.context("creating GLES renderer")?;
-    let panorama = Panorama::from_env_or_default();
+    let panorama = Panorama::from_env_or(config.panorama().as_deref());
     let scene = renderer
         .with_context(|_| SceneRenderer::new(&panorama))
         .context("GL context for scene renderer")?
@@ -489,6 +490,7 @@ pub fn init(
     let mut state = WayrState::new(
         event_loop,
         display,
+        config,
         Backend::Nested(Box::new(NestedData {
             conn,
             queue,
@@ -1053,14 +1055,14 @@ impl SceneInputs {
                 .map(|(_, g)| Outline {
                     corners: g.corners(),
                     color,
-                    width_px: scene::BORDER_WIDTH_PX,
+                    width_px: state.config.file.colors.border_width_px,
                 })
         };
         if let Some(focused) = &state.focused {
             let color = if navigate {
-                scene::BORDER_FOCUS
+                state.config.focus
             } else {
-                scene::BORDER_INSERT
+                state.config.insert
             };
             outlines.extend(outline(focused, color));
         }
@@ -1068,7 +1070,7 @@ impl SceneInputs {
             && let Some(aimed) = state.aimed_panel(&geoms)
             && Some(&aimed) != state.focused.as_ref()
         {
-            outlines.extend(outline(&aimed, scene::BORDER_AIM));
+            outlines.extend(outline(&aimed, state.config.aim));
         }
 
         tracing::trace!(

@@ -31,41 +31,13 @@ use smithay::{
 };
 
 use crate::{
-    scene::{InputMode, MOVE_SPEED, ViewMode},
+    config::{Action, Bindings, Mods},
+    scene::{InputMode, ViewMode},
     state::WayrState,
 };
 
-/// Movement keys are evdev codes: a position on the keyboard, whatever the layout.
-/// Command keys (Insert, Escape) are matched by keysym, like compositor bindings.
-mod key {
-    pub const Q: u32 = 16;
-    pub const W: u32 = 17;
-    pub const E: u32 = 18;
-    pub const A: u32 = 30;
-    pub const S: u32 = 31;
-    pub const D: u32 = 32;
-    pub const LEFT_SHIFT: u32 = 42;
-    pub const RIGHT_SHIFT: u32 = 54;
-    pub const UP: u32 = 103;
-    pub const LEFT: u32 = 105;
-    pub const RIGHT: u32 = 106;
-    pub const DOWN: u32 = 108;
-    pub const MOVEMENT: [u32; 12] = [
-        W,
-        A,
-        S,
-        D,
-        UP,
-        LEFT,
-        DOWN,
-        RIGHT,
-        Q,
-        E,
-        LEFT_SHIFT,
-        RIGHT_SHIFT,
-    ];
-}
-
+/// Movement keys are evdev codes (a position on the keyboard, whatever the layout) and
+/// command keys are keysyms; both come from the config's `[bindings]`.
 /// Modifier state as reported by a host compositor (nested backend).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HostModifiers {
@@ -85,17 +57,8 @@ const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 enum KeyAction {
     Forward,
     Intercept,
-    EnterInsert,
-    LeaveInsert,
-    ReleaseLock,
-    /// Slot index (0 = rostrum 1, 9 = rostrum 10).
-    BindRostrum(usize),
-    FlyRostrum(usize),
-    CycleLayout,
-    SpawnTerminal,
-    CloseAimed,
-    Toggle2D,
-    SpawnLauncher,
+    /// A bound action; rostrum actions carry the slot (0 = rostrum 1, 9 = rostrum 10).
+    Run(Action, Option<usize>),
 }
 
 impl WayrState {
@@ -178,33 +141,46 @@ impl WayrState {
             },
         );
 
+        if let KeyAction::Run(action, slot) = action {
+            self.run_action(action, slot);
+        }
+    }
+
+    fn run_action(&mut self, action: Action, slot: Option<usize>) {
         match action {
-            KeyAction::EnterInsert => self.set_input_mode(InputMode::Insert),
-            KeyAction::LeaveInsert => self.set_input_mode(InputMode::Navigate),
-            KeyAction::ReleaseLock => {
+            Action::EnterInsert => {
+                if self.focused.is_some() {
+                    self.set_input_mode(InputMode::Insert);
+                }
+            }
+            Action::LeaveInsert => self.set_input_mode(InputMode::Navigate),
+            Action::ReleasePointer => {
                 self.pointer_lock_wanted = false;
                 self.set_pointer_lock(false);
                 self.sync_host_grab();
                 self.scene_dirty = true;
             }
-            KeyAction::BindRostrum(slot) => {
+            Action::RostrumBind => {
                 let pose = crate::rostrum::Pose::of(&self.camera);
-                self.rostrums.bind(slot, pose);
+                self.rostrums.bind(slot.unwrap_or(0), pose);
                 self.scene_dirty = true; // its windows (if any) move with it
             }
-            KeyAction::FlyRostrum(slot) => {
+            Action::RostrumGo => {
                 let from = crate::rostrum::Pose::of(&self.camera);
-                if self.rostrums.fly(slot, from) {
+                if self.view == ViewMode::Desktop2D {
+                    self.exit_2d();
+                }
+                if self.rostrums.fly(slot.unwrap_or(0), from) {
                     self.held_keys.clear();
                     self.scene_dirty = true;
                 }
             }
-            KeyAction::CycleLayout => self.cycle_layout(),
-            KeyAction::SpawnTerminal => self.spawn_terminal(),
-            KeyAction::CloseAimed => self.close_aimed(),
-            KeyAction::Toggle2D => self.toggle_2d(),
-            KeyAction::SpawnLauncher => self.spawn_launcher(),
-            KeyAction::Forward | KeyAction::Intercept => {}
+            Action::LayoutCycle => self.cycle_layout(),
+            Action::Terminal => self.spawn_terminal(),
+            Action::Launcher => self.spawn_launcher(),
+            Action::CloseAimed => self.close_aimed(),
+            Action::Toggle2D => self.toggle_2d(),
+            Action::Exec(cmd) => self.spawn(&cmd),
         }
     }
 
@@ -215,8 +191,6 @@ impl WayrState {
         pressed: bool,
         modifiers: &ModifiersState,
     ) -> KeyAction {
-        let alt = modifiers.alt;
-        let is_i = matches!(sym, Some(Keysym::i | Keysym::I));
         if !pressed {
             self.held_keys.remove(&code);
             return if self.forwarded_keys.remove(&code) {
@@ -226,43 +200,29 @@ impl WayrState {
             };
         }
 
-        let is_f = matches!(sym, Some(Keysym::f | Keysym::F));
-        let action = match (self.view, self.input_mode) {
-            // A launcher holding the keyboard gets every key.
-            _ if self.keyboard_layer.is_some() => KeyAction::Forward,
-            _ if alt && is_f => KeyAction::Toggle2D,
-            (ViewMode::Desktop2D, _) => KeyAction::Forward,
-            (ViewMode::Space3D, InputMode::Insert) => {
-                if is_i && alt {
-                    KeyAction::LeaveInsert
-                } else {
-                    KeyAction::Forward
+        // A launcher holding the keyboard gets every key.
+        if self.keyboard_layer.is_some() {
+            self.forwarded_keys.insert(code);
+            return KeyAction::Forward;
+        }
+        let bindings = &self.config.bindings;
+        let table = match (self.view, self.input_mode) {
+            (ViewMode::Desktop2D, _) => &bindings.desktop2d,
+            (ViewMode::Space3D, InputMode::Insert) => &bindings.insert,
+            (ViewMode::Space3D, InputMode::Navigate) => &bindings.navigate,
+        };
+        let bound = Bindings::lookup(table, code, sym, Mods::from(modifiers));
+        let navigate = self.view == ViewMode::Space3D && self.input_mode == InputMode::Navigate;
+        let action = match bound {
+            Some((action, slot)) => KeyAction::Run(action, slot),
+            // Navigate swallows everything; held movement keys drive the camera.
+            None if navigate => {
+                if bindings.movement.contains(code) {
+                    self.held_keys.insert(code);
                 }
+                KeyAction::Intercept
             }
-            (ViewMode::Space3D, InputMode::Navigate) => match code {
-                _ if is_i && self.focused.is_some() => KeyAction::EnterInsert,
-                _ if sym == Some(Keysym::Escape) => KeyAction::ReleaseLock,
-                _ if modifiers.ctrl && matches!(sym, Some(Keysym::l | Keysym::L)) => {
-                    KeyAction::CycleLayout
-                }
-                _ if alt && sym == Some(Keysym::backslash) => KeyAction::SpawnTerminal,
-                _ if alt && sym == Some(Keysym::BackSpace) => KeyAction::CloseAimed,
-                _ if alt && sym == Some(Keysym::Return) => KeyAction::SpawnLauncher,
-                // Digits by position, so Shift (which turns 1 into !) doesn't matter.
-                c if modifiers.ctrl && crate::rostrum::slot_for_key(c).is_some() => {
-                    let slot = crate::rostrum::slot_for_key(c).unwrap_or(0);
-                    if modifiers.shift {
-                        KeyAction::BindRostrum(slot)
-                    } else {
-                        KeyAction::FlyRostrum(slot)
-                    }
-                }
-                c if key::MOVEMENT.contains(&c) => {
-                    self.held_keys.insert(c);
-                    KeyAction::Intercept
-                }
-                _ => KeyAction::Intercept,
-            },
+            None => KeyAction::Forward,
         };
         if matches!(action, KeyAction::Forward) {
             self.forwarded_keys.insert(code);
@@ -354,13 +314,13 @@ impl WayrState {
         if self.view != ViewMode::Space3D {
             return false;
         }
-        let held = |k| self.held_keys.contains(&k);
-        let any = |ks: [u32; 2]| ks.iter().any(|&k| held(k)) as i32;
-        let axis = |pos, neg| (any(pos) - any(neg)) as f32;
+        let m = &self.config.bindings.movement;
+        let any = |keys: &[u32]| keys.iter().any(|k| self.held_keys.contains(k)) as i32;
+        let axis = |pos: &[u32], neg: &[u32]| (any(pos) - any(neg)) as f32;
         let local = Vec3::new(
-            axis([key::D, key::RIGHT], [key::A, key::LEFT]),
-            axis([key::E, key::E], [key::Q, key::Q]),
-            axis([key::W, key::UP], [key::S, key::DOWN]),
+            axis(&m.right, &m.left),
+            axis(&m.up, &m.down),
+            axis(&m.forward, &m.back),
         );
         // A flight owns the camera until it lands. Moving cancels a rostrum flight, but
         // not the fly-in to 2D.
@@ -382,8 +342,9 @@ impl WayrState {
         if local == Vec3::ZERO || self.input_mode != InputMode::Navigate {
             return false;
         }
-        let fast = held(key::LEFT_SHIFT) || held(key::RIGHT_SHIFT);
-        let speed = MOVE_SPEED * if fast { 3.0 } else { 1.0 };
+        let cam = &self.config.file.camera;
+        let fast = any(&m.fast) != 0;
+        let speed = cam.move_speed * if fast { cam.fast_multiplier } else { 1.0 };
         self.camera.walk(local, speed * dt);
         self.scene_dirty = true;
         true
@@ -395,7 +356,8 @@ impl WayrState {
             && self.input_mode == InputMode::Navigate
             && self.pointer_locked
         {
-            self.camera.look(dx as f32, dy as f32);
+            let sensitivity = self.config.file.camera.look_sensitivity.to_radians();
+            self.camera.look(dx as f32, dy as f32, sensitivity);
             self.scene_dirty = true;
         }
     }

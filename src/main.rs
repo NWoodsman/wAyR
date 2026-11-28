@@ -1,4 +1,5 @@
 mod backend;
+mod config;
 mod cursor;
 mod desktop2d;
 mod handlers;
@@ -36,6 +37,10 @@ struct Cli {
     /// Shell command to launch as a client once the compositor is up (e.g. `foot`).
     #[arg(long)]
     spawn: Option<String>,
+
+    /// Config file (default: $XDG_CONFIG_HOME/wayr/config.toml). Reloaded on change.
+    #[arg(long)]
+    config: Option<std::path::PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -45,9 +50,21 @@ fn main() -> Result<()> {
     let mut event_loop: EventLoop<WayrState> = EventLoop::try_new()?;
     let display: Display<WayrState> = Display::new()?;
 
-    let mut state = match cli.backend {
-        BackendKind::Nested => backend::nested::init(&mut event_loop, display)?,
+    let config_path = cli.config.clone().or_else(config::Config::path);
+    let config = match &config_path {
+        Some(path) => config::Config::load(path).unwrap_or_else(|err| {
+            tracing::error!("config: {err}; using the defaults");
+            config::Config::default()
+        }),
+        None => config::Config::default(),
     };
+
+    let mut state = match cli.backend {
+        BackendKind::Nested => backend::nested::init(&mut event_loop, display, config)?,
+    };
+    if let Some(path) = config_path {
+        state.watch_config(&event_loop.handle(), path);
+    }
 
     state.view = cli.view;
     tracing::info!(socket = ?state.socket_name, view = ?state.view, "listening");

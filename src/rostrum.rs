@@ -36,7 +36,12 @@ impl Pose {
 pub struct Rostrums {
     /// Index 0 = slot 1 … index 9 = slot 10 (key 0).
     slots: [Option<Pose>; SLOTS],
-    layouts: [LayoutKind; SLOTS],
+    /// None: the config's default layout.
+    layouts: [Option<LayoutKind>; SLOTS],
+    /// Slots bound or changed at runtime (or loaded from the state file): they override
+    /// config seeds and are the only ones saved.
+    from_state: [bool; SLOTS],
+    default_layout: LayoutKind,
     /// The rostrum new windows join: the last one bound or flown to.
     pub current: usize,
     flight: Option<Flight>,
@@ -50,24 +55,49 @@ struct Flight {
 }
 
 impl Rostrums {
+    /// The state file's rostrums; call `apply_config` for config seeds and defaults.
     pub fn load() -> Self {
-        let mut slots = [None; SLOTS];
-        let mut layouts = [LayoutKind::default(); SLOTS];
-        slots[0] = Some(Pose::of(&Camera::home()));
-        let path = state_path();
-        if let Some(text) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
-            for (slot, pose, layout) in text.lines().filter_map(parse_line) {
-                slots[slot] = Some(pose);
-                layouts[slot] = layout;
-            }
-            tracing::info!(path = ?path, "loaded rostrums");
-        }
-        Self {
-            slots,
-            layouts,
+        let mut r = Self {
+            slots: [None; SLOTS],
+            layouts: [None; SLOTS],
+            from_state: [false; SLOTS],
+            default_layout: LayoutKind::default(),
             current: 0,
             flight: None,
-            path,
+            path: state_path(),
+        };
+        if let Some(text) = r
+            .path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+        {
+            for (slot, pose, layout) in text.lines().filter_map(parse_line) {
+                r.slots[slot] = Some(pose);
+                r.layouts[slot] = layout;
+                r.from_state[slot] = true;
+            }
+            tracing::info!(path = ?r.path, "loaded rostrums");
+        }
+        r.apply_config(&[], LayoutKind::default());
+        r
+    }
+
+    /// Config seeds fill the slots not bound at runtime; rostrum 1 defaults to home.
+    pub fn apply_config(
+        &mut self,
+        seeds: &[(usize, Pose, Option<LayoutKind>)],
+        default: LayoutKind,
+    ) {
+        self.default_layout = default;
+        for slot in (0..SLOTS).filter(|&s| !self.from_state[s]) {
+            self.slots[slot] = (slot == 0).then(|| Pose::of(&Camera::home()));
+            self.layouts[slot] = None;
+        }
+        for &(slot, pose, layout) in seeds {
+            if !self.from_state[slot] {
+                self.slots[slot] = Some(pose);
+                self.layouts[slot] = layout;
+            }
         }
     }
 
@@ -76,18 +106,23 @@ impl Rostrums {
     }
 
     pub fn layout(&self, slot: usize) -> LayoutKind {
-        self.layouts[slot]
+        self.layouts[slot].unwrap_or(self.default_layout)
     }
 
     pub fn cycle_layout(&mut self, slot: usize) -> LayoutKind {
-        self.layouts[slot] = self.layouts[slot].next();
+        let next = self.layout(slot).next();
+        self.layouts[slot] = Some(next);
+        if self.slots[slot].is_some() {
+            self.from_state[slot] = true;
+        }
         self.save();
-        self.layouts[slot]
+        next
     }
 
     /// Store `pose` in `slot` and make it current.
     pub fn bind(&mut self, slot: usize, pose: Pose) {
         self.slots[slot] = Some(pose);
+        self.from_state[slot] = true;
         self.current = slot;
         tracing::info!(rostrum = slot_name(slot), ?pose, "rostrum bound");
         self.save();
@@ -151,6 +186,7 @@ impl Rostrums {
             .slots
             .iter()
             .enumerate()
+            .filter(|(i, _)| self.from_state[*i])
             .filter_map(|(i, p)| p.map(|p| format_line(i, &p, self.layouts[i])))
             .collect();
         let res = path
@@ -180,24 +216,25 @@ fn state_path() -> Option<PathBuf> {
     Some(base.join("wayr/rostrums"))
 }
 
-fn format_line(slot: usize, p: &Pose, layout: LayoutKind) -> String {
+fn format_line(slot: usize, p: &Pose, layout: Option<LayoutKind>) -> String {
+    let layout = layout.map(|l| format!(" {}", l.name())).unwrap_or_default();
     format!(
-        "{} {} {} {} {} {} {}\n",
+        "{} {} {} {} {} {}{}\n",
         slot_name(slot),
         p.position.x,
         p.position.y,
         p.position.z,
         p.yaw,
         p.pitch,
-        layout.name()
+        layout
     )
 }
 
-fn parse_line(line: &str) -> Option<(usize, Pose, LayoutKind)> {
+fn parse_line(line: &str) -> Option<(usize, Pose, Option<LayoutKind>)> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let (numbers, layout) = match words.len() {
-        6 => (&words[..], LayoutKind::default()),
-        7 => (&words[..6], LayoutKind::from_name(words[6])?),
+        6 => (&words[..], None),
+        7 => (&words[..6], Some(LayoutKind::from_name(words[6])?)),
         _ => return None,
     };
     let v: Vec<f32> = numbers
@@ -240,23 +277,61 @@ mod tests {
             yaw: 0.5,
             pitch: -0.1,
         };
-        let line = format_line(9, &p, LayoutKind::Tile);
+        let line = format_line(9, &p, Some(LayoutKind::Tile));
         assert!(line.starts_with("10 ") && line.trim_end().ends_with(" tile"));
-        assert_eq!(parse_line(line.trim()), Some((9, p, LayoutKind::Tile)));
-        // M3 files have no layout column.
         assert_eq!(
-            parse_line("2 0 0 0 0 0").map(|l| l.2),
-            Some(LayoutKind::Free)
+            parse_line(line.trim()),
+            Some((9, p, Some(LayoutKind::Tile)))
         );
+        // No layout column: the config's default layout.
+        assert_eq!(parse_line("2 0 0 0 0 0").map(|l| l.2), Some(None));
         assert_eq!(parse_line("11 0 0 0 0 0"), None);
         assert_eq!(parse_line("garbage"), None);
+    }
+
+    #[test]
+    fn runtime_binds_beat_config_seeds() {
+        let mut r = Rostrums {
+            slots: [None; SLOTS],
+            layouts: [None; SLOTS],
+            from_state: [false; SLOTS],
+            default_layout: LayoutKind::default(),
+            current: 0,
+            flight: None,
+            path: None,
+        };
+        let at = |x: f32| Pose {
+            position: Vec3::new(x, 1.6, 0.0),
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        r.bind(1, at(1.0));
+        r.apply_config(
+            &[(1, at(9.0), None), (2, at(2.0), Some(LayoutKind::Tile))],
+            LayoutKind::Row,
+        );
+        assert_eq!(
+            r.get(1),
+            Some(at(1.0)),
+            "bound at runtime: the seed doesn't apply"
+        );
+        assert_eq!(r.get(2), Some(at(2.0)));
+        assert_eq!(r.layout(2), LayoutKind::Tile);
+        assert_eq!(r.layout(3), LayoutKind::Row, "config default layout");
+        assert!(r.get(0).is_some(), "rostrum 1 is always home");
+        // Removing a seed from the config removes the rostrum (but not runtime ones).
+        r.apply_config(&[], LayoutKind::Free);
+        assert_eq!(r.get(2), None);
+        assert_eq!(r.get(1), Some(at(1.0)));
     }
 
     #[test]
     fn flight_turns_the_short_way() {
         let mut r = Rostrums {
             slots: [None; SLOTS],
-            layouts: [LayoutKind::default(); SLOTS],
+            layouts: [None; SLOTS],
+            from_state: [false; SLOTS],
+            default_layout: LayoutKind::default(),
             current: 0,
             flight: None,
             path: None,
