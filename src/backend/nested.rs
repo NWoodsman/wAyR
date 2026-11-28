@@ -43,7 +43,7 @@ use smithay::{
             utils::{draw_render_elements, import_surface_tree},
         },
     },
-    desktop::{Window, space::render_output},
+    desktop::{Space, Window, space::render_output},
     input::{keyboard::Keycode, pointer::AxisFrame},
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -124,7 +124,7 @@ use smithay::{
     backend::renderer::{
         Color32F, Offscreen,
         element::{
-            Kind,
+            AsRenderElements, Kind,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
         },
     },
@@ -132,7 +132,7 @@ use smithay::{
         Resource as _, backend::ObjectId as ServerObjectId,
         protocol::wl_surface::WlSurface as ServerSurface,
     },
-    utils::{Buffer, Physical, Size},
+    utils::{Buffer, Physical, Scale, Size},
 };
 
 const CLEAR_COLOR: [f32; 4] = [0.08, 0.08, 0.1, 1.0];
@@ -731,9 +731,30 @@ fn render(state: &mut WayrState, force_commit: bool) {
         None => Some(pointer_pos),
         Some(i) => i.cursor_at,
     };
-    let cursor_elements = match cursor_at {
+    let mut cursor_elements = match cursor_at {
         Some(pos) => state.cursor.render_elements(&mut data.renderer, pos, 1.0),
         None => Vec::new(),
+    };
+    // Desktop2D with a chosen window: draw just that window (with its popups) below the
+    // cursor, instead of the whole Space where every window shares the same position.
+    let shown_2d = state.desktop_window.as_ref().filter(|_| inputs.is_none());
+    if let Some(window) = shown_2d {
+        let location =
+            state.space.element_location(window).unwrap_or_default() - window.geometry().loc;
+        cursor_elements.extend(AsRenderElements::<GlesRenderer>::render_elements::<
+            CursorRenderElement<GlesRenderer>,
+        >(
+            window,
+            &mut data.renderer,
+            location.to_physical_precise_round(1.0),
+            Scale::from(1.0),
+            1.0,
+        ));
+    }
+    let spaces: Vec<&Space<Window>> = if shown_2d.is_some() {
+        Vec::new()
+    } else {
+        vec![&state.space]
     };
     let (panels, popups) = match &inputs {
         Some(i) => build_quads(data, i),
@@ -780,7 +801,7 @@ fn render(state: &mut WayrState, force_commit: bool) {
                 &mut target,
                 1.0,
                 age,
-                [&state.space],
+                spaces,
                 &cursor_elements,
                 &mut data.damage_tracker,
                 CLEAR_COLOR,

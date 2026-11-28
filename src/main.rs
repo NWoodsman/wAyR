@@ -1,5 +1,6 @@
 mod backend;
 mod cursor;
+mod desktop2d;
 mod handlers;
 mod input;
 mod layout;

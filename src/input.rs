@@ -94,6 +94,7 @@ enum KeyAction {
     CycleLayout,
     SpawnTerminal,
     CloseAimed,
+    Toggle2D,
 }
 
 impl WayrState {
@@ -200,6 +201,7 @@ impl WayrState {
             KeyAction::CycleLayout => self.cycle_layout(),
             KeyAction::SpawnTerminal => self.spawn_terminal(),
             KeyAction::CloseAimed => self.close_aimed(),
+            KeyAction::Toggle2D => self.toggle_2d(),
             KeyAction::Forward | KeyAction::Intercept => {}
         }
     }
@@ -222,7 +224,9 @@ impl WayrState {
             };
         }
 
+        let is_f = matches!(sym, Some(Keysym::f | Keysym::F));
         let action = match (self.view, self.input_mode) {
+            _ if alt && is_f => KeyAction::Toggle2D,
             (ViewMode::Desktop2D, _) => KeyAction::Forward,
             (ViewMode::Space3D, InputMode::Insert) => {
                 if is_i && alt {
@@ -299,6 +303,12 @@ impl WayrState {
         }
         tracing::info!(?mode, "input mode");
         self.input_mode = mode;
+        self.apply_input_mode();
+    }
+
+    /// Pointer lock, shortcut inhibit and client pointer focus for the current mode.
+    pub fn apply_input_mode(&mut self) {
+        let mode = self.input_mode;
         self.held_keys.clear();
         self.scene_dirty = true;
         self.last_empty_click = None;
@@ -336,7 +346,7 @@ impl WayrState {
         let now = std::time::Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.1);
         self.last_tick = now;
-        if self.view != ViewMode::Space3D || self.input_mode != InputMode::Navigate {
+        if self.view != ViewMode::Space3D {
             return false;
         }
         let held = |k| self.held_keys.contains(&k);
@@ -347,20 +357,24 @@ impl WayrState {
             axis([key::E, key::E], [key::Q, key::Q]),
             axis([key::W, key::UP], [key::S, key::DOWN]),
         );
-        // A rostrum flight owns the camera until it lands; moving cancels it.
+        // A flight owns the camera until it lands. Moving cancels a rostrum flight, but
+        // not the fly-in to 2D.
         if self.rostrums.flying() {
-            if local == Vec3::ZERO {
+            if local == Vec3::ZERO || self.pending_2d.is_some() {
                 if let Some(pose) = self.rostrums.step() {
                     self.camera.position = pose.position;
                     self.camera.yaw = pose.yaw;
                     self.camera.pitch = pose.pitch;
                     self.scene_dirty = true;
                 }
+                if !self.rostrums.flying() {
+                    self.finish_enter_2d();
+                }
                 return true;
             }
             self.rostrums.cancel_flight();
         }
-        if local == Vec3::ZERO {
+        if local == Vec3::ZERO || self.input_mode != InputMode::Navigate {
             return false;
         }
         let fast = held(key::LEFT_SHIFT) || held(key::RIGHT_SHIFT);
@@ -527,6 +541,19 @@ impl WayrState {
                     }
                 }
                 self.scene_dirty = true;
+            }
+            (ViewMode::Desktop2D, _) if self.in_hot_corner() => {
+                // As in Insert: the hot corner is ours; a double click there leaves 2D.
+                if button == BTN_LEFT && button_state == ButtonState::Pressed {
+                    let now = std::time::Instant::now();
+                    match self.last_empty_click {
+                        Some(prev) if now - prev <= DOUBLE_CLICK => {
+                            self.last_empty_click = None;
+                            self.exit_2d();
+                        }
+                        _ => self.last_empty_click = Some(now),
+                    }
+                }
             }
             (ViewMode::Desktop2D, _) => {
                 if button_state == ButtonState::Pressed

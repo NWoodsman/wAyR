@@ -23,8 +23,16 @@ impl WayrState {
             return;
         };
         let hidden: Vec<Window> = match self.view {
-            // M5 will hide every panel except the 2D one.
-            ViewMode::Desktop2D => Vec::new(),
+            // Only the 2D window is shown (all of them with `--view 2d` and none chosen).
+            ViewMode::Desktop2D => match &self.desktop_window {
+                Some(shown) => self
+                    .panels
+                    .iter()
+                    .filter(|w| *w != shown)
+                    .cloned()
+                    .collect(),
+                None => Vec::new(),
+            },
             ViewMode::Space3D => {
                 let view_proj = self.camera.view_projection(self.aspect());
                 self.panel_geometry()

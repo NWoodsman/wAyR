@@ -95,22 +95,27 @@ impl Rostrums {
 
     /// Start flying from `from` to `slot`; false if the slot is unbound.
     pub fn fly(&mut self, slot: usize, from: Pose) -> bool {
-        let Some(mut to) = self.get(slot) else {
+        let Some(to) = self.get(slot) else {
             tracing::info!(rostrum = slot_name(slot), "rostrum not bound");
             return false;
         };
+        self.current = slot;
+        self.fly_to(from, to);
+        tracing::info!(rostrum = slot_name(slot), "flying");
+        true
+    }
+
+    /// Fly the camera between two poses (rostrum flights, the 2D handoff).
+    pub fn fly_to(&mut self, from: Pose, mut to: Pose) {
         // Turn the short way round.
         let tau = std::f32::consts::TAU;
         to.yaw = from.yaw + (to.yaw - from.yaw + std::f32::consts::PI).rem_euclid(tau)
             - std::f32::consts::PI;
-        self.current = slot;
         self.flight = Some(Flight {
             from,
             to,
             start: Instant::now(),
         });
-        tracing::info!(rostrum = slot_name(slot), "flying");
-        true
     }
 
     pub fn flying(&self) -> bool {

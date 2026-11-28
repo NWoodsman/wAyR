@@ -1,0 +1,196 @@
+//! Headless key injection with a real US keymap (zwp_virtual_keyboard_v1), for testing
+//! wAyR's shortcuts. Unlike wtype, keys arrive at their real evdev positions and the
+//! modifiers are real modifier keys, so they match a physical keyboard.
+//!
+//!   WAYLAND_DISPLAY=<host> cargo run --example keys -- alt+f sleep:1500 ctrl+shift+2 right:800
+//!
+//! Steps: `mod+...+key` taps a combo, `key:MS` holds a key for MS milliseconds,
+//! `sleep:MS` waits. Modifiers: shift, ctrl, alt, super.
+
+use std::{io::Write, os::fd::AsFd, time::Instant};
+
+use smithay::input::keyboard::xkb;
+use smithay_client_toolkit::reexports::client::{
+    Connection, Dispatch, QueueHandle,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_registry, wl_seat},
+};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+    zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+};
+
+struct App;
+
+fn main() {
+    let steps: Vec<String> = std::env::args().skip(1).collect();
+    let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
+    let (globals, mut queue) = registry_queue_init::<App>(&conn).expect("registry");
+    let qh = queue.handle();
+    let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).expect("wl_seat");
+    let manager: ZwpVirtualKeyboardManagerV1 = globals
+        .bind(&qh, 1..=1, ())
+        .expect("virtual keyboard manager");
+    let vk = manager.create_virtual_keyboard(&seat, &qh, ());
+
+    let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let keymap =
+        xkb::Keymap::new_from_names(&ctx, "evdev", "pc105", "us", "", None, 0).expect("us keymap");
+    let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+    let mut file = tempfile_in_runtime_dir();
+    file.write_all(text.as_bytes()).expect("write keymap");
+    file.write_all(&[0]).expect("write keymap");
+    vk.keymap(1, file.as_fd(), text.len() as u32 + 1); // 1 = xkb_v1
+    let mut kb = Keyboard {
+        vk,
+        state: xkb::State::new(&keymap),
+        start: Instant::now(),
+    };
+    queue.roundtrip(&mut App).expect("roundtrip");
+    // The host switches the focused client to the new keymap asynchronously; keys sent
+    // before that are lost.
+    sleep("200");
+
+    for step in &steps {
+        if let Some(ms) = step.strip_prefix("sleep:") {
+            sleep(ms);
+        } else if let Some((name, ms)) = step.split_once(':') {
+            let code = key_code(name);
+            kb.key(code, true);
+            conn.flush().ok();
+            sleep(ms);
+            kb.key(code, false);
+        } else {
+            let names: Vec<&str> = step.split('+').collect();
+            let (key, mods) = names.split_last().expect("empty step");
+            let mods: Vec<u32> = mods.iter().map(|m| key_code(m)).collect();
+            for &m in &mods {
+                kb.key(m, true);
+            }
+            kb.key(key_code(key), true);
+            kb.key(key_code(key), false);
+            for &m in mods.iter().rev() {
+                kb.key(m, false);
+            }
+        }
+        queue.roundtrip(&mut App).expect("roundtrip");
+        sleep("50");
+    }
+}
+
+struct Keyboard {
+    vk: ZwpVirtualKeyboardV1,
+    state: xkb::State,
+    start: Instant,
+}
+
+impl Keyboard {
+    /// Send a key and the modifier state that results from it, like a real keyboard.
+    fn key(&mut self, code: u32, pressed: bool) {
+        let time = self.start.elapsed().as_millis() as u32;
+        self.vk.key(time, code, pressed as u32);
+        let dir = if pressed {
+            xkb::KeyDirection::Down
+        } else {
+            xkb::KeyDirection::Up
+        };
+        self.state.update_key((code + 8).into(), dir);
+        self.vk.modifiers(
+            self.state.serialize_mods(xkb::STATE_MODS_DEPRESSED),
+            self.state.serialize_mods(xkb::STATE_MODS_LATCHED),
+            self.state.serialize_mods(xkb::STATE_MODS_LOCKED),
+            self.state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE),
+        );
+    }
+}
+
+/// evdev code for a key name.
+fn key_code(name: &str) -> u32 {
+    const LETTERS: &str = "qwertyuiop asdfghjkl  zxcvbnm";
+    match name {
+        "shift" => 42,
+        "ctrl" => 29,
+        "alt" => 56,
+        "super" => 125,
+        "esc" | "escape" => 1,
+        "backspace" => 14,
+        "tab" => 15,
+        "enter" => 28,
+        "space" => 57,
+        "backslash" => 43,
+        "up" => 103,
+        "left" => 105,
+        "right" => 106,
+        "down" => 108,
+        "0" => 11,
+        d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+            (d.as_bytes()[0] - b'1') as u32 + 2
+        }
+        l if l.len() == 1 && LETTERS.contains(l) => {
+            // Rows start at evdev 16 (q), 30 (a), 44 (z).
+            let i = LETTERS.find(l).unwrap() as u32;
+            match i {
+                0..=9 => 16 + i,
+                11..=19 => 30 + (i - 11),
+                _ => 44 + (i - 22),
+            }
+        }
+        other => panic!("unknown key {other:?}"),
+    }
+}
+
+fn sleep(ms: &str) {
+    let ms: u64 = ms.parse().expect("milliseconds");
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+
+fn tempfile_in_runtime_dir() -> std::fs::File {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").expect("XDG_RUNTIME_DIR");
+    let path = std::path::Path::new(&dir).join(format!("wayr-keys-{}", std::process::id()));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .expect("keymap file");
+    std::fs::remove_file(&path).ok(); // the fd stays valid
+    file
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for App {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+macro_rules! ignore_events {
+    ($($t:ty),*) => {$(
+        impl Dispatch<$t, ()> for App {
+            fn event(_: &mut Self, _: &$t, _: <$t as smithay_client_toolkit::reexports::client::Proxy>::Event,
+                     _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+        }
+    )*};
+}
+ignore_events!(
+    wl_seat::WlSeat,
+    ZwpVirtualKeyboardManagerV1,
+    ZwpVirtualKeyboardV1
+);
+
+#[test]
+fn key_names() {
+    assert_eq!(key_code("q"), 16);
+    assert_eq!(key_code("i"), 23);
+    assert_eq!(key_code("f"), 33);
+    assert_eq!(key_code("l"), 38);
+    assert_eq!(key_code("z"), 44);
+    assert_eq!(key_code("1"), 2);
+    assert_eq!(key_code("9"), 10);
+    assert_eq!(key_code("0"), 11);
+}

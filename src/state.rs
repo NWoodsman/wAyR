@@ -72,6 +72,10 @@ pub struct WayrState {
     pub tweens: HashMap<Window, crate::layout::Tween>,
     /// Panel poses for this frame (see `update_layout`).
     pub layout_cache: Vec<(Window, PanelGeom)>,
+    /// Desktop2D: the window shown, the one being flown to, and what to restore after.
+    pub desktop_window: Option<Window>,
+    pub pending_2d: Option<Window>,
+    pub return_2d: Option<crate::desktop2d::Return2d>,
     /// Something visible changed since the last presented 3D frame.
     pub scene_dirty: bool,
     /// Panels outside the view: suspended, left the output, watchdog-only frame callbacks.
@@ -158,6 +162,9 @@ impl WayrState {
             targets: HashMap::new(),
             tweens: HashMap::new(),
             layout_cache: Vec::new(),
+            desktop_window: None,
+            pending_2d: None,
+            return_2d: None,
             scene_dirty: true,
             hidden: HashSet::new(),
             last_watchdog_ms: 0,
@@ -192,13 +199,20 @@ impl WayrState {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.space
-            .element_under(pos)
-            .and_then(|(window, location)| {
-                window
-                    .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
-                    .map(|(s, p)| (s, (p + location).to_f64()))
-            })
+        // In 2D only the shown window is there (the others share its position).
+        let under = match &self.desktop_window {
+            Some(w) => self
+                .space
+                .element_location(w)
+                .filter(|loc| w.bbox().contains((pos - loc.to_f64()).to_i32_round()))
+                .map(|loc| (w, loc)),
+            None => self.space.element_under(pos),
+        };
+        under.and_then(|(window, location)| {
+            window
+                .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
+                .map(|(s, p)| (s, (p + location).to_f64()))
+        })
     }
 
     /// World placement of every mapped panel, in `self.panels` order. A panel shows the

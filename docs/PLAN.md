@@ -168,8 +168,8 @@ Two states with **separate binding tables**:
 
 | State | Mouse | Keyboard |
 |---|---|---|
-| **Space3D** | Relative motion → camera yaw/pitch. Cursor hidden, center reticle. **Left click on the aimed panel = 2D toggle** (same action as the hotkey). Clients get **no** input. | WASD/QE move. Rostrum, layout, and 2D-toggle hotkeys. Nothing is forwarded to clients. |
-| **Desktop2D** | Normal desktop pointer to the window and Waybar. | Normal keyboard focus on the window. Only a small set of compositor hotkeys (2D toggle, `Ctrl+N`) is intercepted. Movement bindings are disabled. |
+| **Space3D** | Relative motion → camera yaw/pitch. Cursor hidden, center reticle. Left click focuses the aimed panel; `I` enters Insert; `Alt+F` enters 2D on the focused panel. Clients get **no** input outside Insert. | WASD/QE move. Rostrum, layout, and 2D-toggle hotkeys. Nothing is forwarded to clients. |
+| **Desktop2D** | Normal desktop pointer to the window and Waybar. | Normal keyboard focus on the window. Only `Alt+F` (back to 3D) and the hot-corner double click are intercepted; Ctrl+digits stay with apps. Movement bindings are disabled. |
 
 **Aiming** in 3D uses one ray from the camera through the reticle, tested against the panel
 rectangles (ray vs oriented rectangle, nearest hit wins). The aimed panel is the target for
@@ -181,7 +181,7 @@ screen space, then draw each edge as a thin screen-space quad (`glLineWidth > 1`
 reliably supported on GLES drivers). It's drawn after the panel pass with depth test on, so
 nearer panels occlude it. Color and width come from config.
 
-`Ctrl+N` in Desktop2D returns to 3D and flies to rostrum N in one motion.
+Rostrum keys don't work in Desktop2D (apps keep `Ctrl+digit`); leave 2D first.
 
 **Relative motion:** libinput gives this directly. The nested backend locks the host
 pointer (`zwp_pointer_constraints_v1`) and reads `zwp_relative_pointer_v1` deltas, both of
@@ -375,7 +375,7 @@ longer needed now that the winit backend is gone, and can be removed.
 | **M2** ✅ | Space3D state: WASD + mouselook, reticle, picking, 1–2 px aim outline, frustum-culling visibility (hidden-window throttling) | Fly around, see the aimed panel outlined, off-screen clients throttle |
 | **M3** ✅ | Rostrums: (config seeding → M7), `Ctrl+Shift+N` bind, `Ctrl+N` fly with tweens, window → `(digit, index)` assignment, state file | `Ctrl+N` flies smoothly, new windows land on the current rostrum |
 | **M4** ✅ | Layouts per rostrum: **free** (new window at the center ray, fixed in space), **tile** (attach to the nearest tile edge on a sphere around the rostrum, arcing overhead), **row** (pack around the circle, compress gaps, then stack rows); `Ctrl+L` cycles, animated reflow; `Alt+\` opens a terminal (`Alt+Enter` launcher in M6) | `Ctrl+L` reflows a rostrum's panels |
-| **M5** | Desktop2D state: separate bindings, hotkey or click to enter, pull-to-frustum tween, 2D handoff and back, other panels suspended | Seamless in/out when nested, typing works in 2D |
+| **M5** ✅ | Desktop2D state: `Alt+F` (from Navigate or Insert) flies until the focused panel fills the view, then only that window renders with plain desktop input and the others are hidden; `Alt+F` or a hot-corner double click flies back. Only those are intercepted in 2D. `examples/keys.rs` injects real-keymap shortcuts for headless tests | Seamless in/out when nested, typing works in 2D |
 | **M6** | HUD: layer-shell (overlay in 3D, exclusive zone in 2D → panel size), xdg-output, foreign-toplevel, ext-workspace ↔ rostrums | Waybar works in both states |
 | **M7** | Config hot-reload and remappable bindings | Edit config → live change |
 | **M8** | udev/DRM backend: libseat, libinput relative motion, `DrmCompositor`, dmabuf feedback, **direct/overlay scanout in 2D** | `drm_info`/logs confirm the window on a hardware plane |

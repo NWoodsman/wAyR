@@ -14,3 +14,7 @@ smithay-client-toolkit = { version = "0.19", default-features = false, features 
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 xcursor = "0.3"
+
+[dev-dependencies]
+# examples/keys.rs: virtual keyboard for headless shortcut tests.
+wayland-protocols-misc = { version = "0.3", features = ["client"] }

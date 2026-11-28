@@ -45,6 +45,10 @@ impl XdgShellHandler for WayrState {
         tracing::info!(id = ?self.window_id(&window), "window mapped (rostrum, index)");
         self.scene_dirty = true;
         self.focus_window(Some(&window));
+        // A window opened from 2D (a dialog, a new terminal) is shown in its place.
+        if self.desktop_window.is_some() {
+            self.desktop_window = Some(window);
+        }
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -53,6 +57,14 @@ impl XdgShellHandler for WayrState {
         self.window_rostrum
             .retain(|w, _| w.toplevel().is_some_and(|t| t != &surface));
         self.scene_dirty = true;
+        let was_shown = self
+            .desktop_window
+            .as_ref()
+            .and_then(|w| w.toplevel())
+            .is_some_and(|t| t == &surface);
+        if was_shown {
+            self.exit_2d();
+        }
         let was_focused = self
             .focused
             .as_ref()

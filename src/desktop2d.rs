@@ -1,0 +1,120 @@
+//! Desktop2D (plan §2.3): `Alt+F` flies the camera until the focused panel exactly fills
+//! the view, then hands over to plain 2D: only that window is rendered (scanout-ready on
+//! DRM in M8), it gets ordinary desktop input, and every other panel is hidden. `Alt+F`
+//! again (or a double click in the hot corner) switches back at the same framing and flies
+//! back to where the camera was.
+
+use glam::{EulerRot, Vec3};
+use smithay::desktop::Window;
+
+use crate::{
+    rostrum::Pose,
+    scene::{InputMode, ViewMode},
+    state::WayrState,
+};
+
+/// What to restore when leaving 2D.
+#[derive(Debug, Clone, Copy)]
+pub struct Return2d {
+    pub pose: Pose,
+    pub mode: InputMode,
+}
+
+impl WayrState {
+    pub fn toggle_2d(&mut self) {
+        match self.view {
+            ViewMode::Desktop2D => self.exit_2d(),
+            ViewMode::Space3D if self.pending_2d.is_none() => self.enter_2d(),
+            ViewMode::Space3D => {}
+        }
+    }
+
+    /// Start the fly-in toward the focused panel; `finish_enter_2d` runs on arrival.
+    fn enter_2d(&mut self) {
+        let Some(window) = self.focused.clone() else {
+            tracing::info!("no focused window for 2D");
+            return;
+        };
+        let Some(to) = self.framing_pose(&window) else {
+            return;
+        };
+        let from = Pose::of(&self.camera);
+        self.return_2d = Some(Return2d {
+            pose: from,
+            mode: self.input_mode,
+        });
+        self.held_keys.clear();
+        self.pending_2d = Some(window);
+        self.rostrums.fly_to(from, to);
+        self.scene_dirty = true;
+        tracing::info!("entering 2D");
+    }
+
+    /// Called by `tick` when the fly-in lands.
+    pub fn finish_enter_2d(&mut self) {
+        let Some(window) = self.pending_2d.take() else {
+            return;
+        };
+        if !self.panels.contains(&window) {
+            self.return_2d = None;
+            return; // closed on the way in
+        }
+        self.view = ViewMode::Desktop2D;
+        self.desktop_window = Some(window);
+        // Plain desktop input: free host pointer, all keys to the window.
+        self.set_pointer_lock(false);
+        self.backend.set_shortcuts_inhibit(true);
+        self.scene_dirty = true;
+        tracing::info!("2D");
+    }
+
+    pub fn exit_2d(&mut self) {
+        if self.view != ViewMode::Desktop2D {
+            return;
+        }
+        self.view = ViewMode::Space3D;
+        self.desktop_window = None;
+        self.scene_dirty = true;
+        // The camera still frames the window exactly, so the first 3D frame matches.
+        if let Some(ret) = self.return_2d.take() {
+            self.rostrums.fly_to(Pose::of(&self.camera), ret.pose);
+            self.input_mode = ret.mode;
+        }
+        self.apply_input_mode();
+        tracing::info!("3D");
+    }
+
+    /// The camera pose at which `window`'s usable-area rectangle fills the view exactly.
+    fn framing_pose(&self, window: &Window) -> Option<Pose> {
+        let geoms = self.panel_geometry();
+        let (_, g) = geoms.iter().find(|(w, _)| w == window)?;
+        let area = self.usable_area()?;
+        let ppm = g.ppm();
+        // In 2D the window geometry sits at the usable area's origin; frame that
+        // rectangle, not the whole panel (CSD shadows and title bars stick out of it).
+        let geo = window.geometry();
+        let rect_center = (
+            geo.loc.x as f32 + area.size.w as f32 / 2.0,
+            geo.loc.y as f32 + area.size.h as f32 / 2.0,
+        );
+        let panel_center = (
+            g.origin_px.0 as f32 + g.size_px.0 as f32 / 2.0,
+            g.origin_px.1 as f32 + g.size_px.1 as f32 / 2.0,
+        );
+        let offset = Vec3::new(
+            (rect_center.0 - panel_center.0) / ppm,
+            -(rect_center.1 - panel_center.1) / ppm,
+            0.0,
+        );
+        let rotation = g.pose.rotation;
+        let center = g.pose.position + rotation * offset;
+        let half_height = area.size.h as f32 / ppm / 2.0;
+        let distance = half_height / (self.camera.fov_y / 2.0).tan();
+        let (yaw, pitch, _) = rotation.to_euler(EulerRot::YXZ);
+        Some(Pose {
+            position: center + rotation * Vec3::Z * distance,
+            yaw,
+            pitch,
+        })
+    }
+}
