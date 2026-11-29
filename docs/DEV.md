@@ -75,7 +75,10 @@ nix develop -c cargo run --release -- --spawn 'waybar & foot' > ~/wayr-drm.log 2
   resumes when you come back).
 - GPU: the boot GPU if it can render and drives a connected monitor, else the first GPU
   that does. Override with `--drm-device /dev/dri/cardN`; pick the output with
-  `--drm-connector HDMI-A-1` (or `[drm]` in the config). Candidates are logged.
+  `--drm-connector HDMI-A-1` and the mode with `--drm-mode 3840x2160@60` (or `[drm]` in
+  the config). Candidates are logged; `RUST_LOG=info,wayr=debug` also lists the modes.
+- No 60 Hz at 4K? The driver only lists modes the HDMI link can carry. On LG TVs, enable
+  *HDMI Ultra HD Deep Colour* for that input, and use an HDMI 2.0+ (18 Gbit/s) cable.
 - Keyboard layout: `XKB_DEFAULT_LAYOUT` / `XKB_DEFAULT_VARIANT` / `XKB_DEFAULT_OPTIONS`.
 - In Navigate, the first click captures the mouse for mouselook; Escape frees it.
 

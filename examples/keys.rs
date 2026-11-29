@@ -6,7 +6,7 @@
 //!
 //!   WAYLAND_DISPLAY=<host> cargo run --example keys -- alt+f sleep:1500 click:38,15
 //!
-//! Steps: `mod+...+key` taps a combo, `key:MS` holds a key for MS milliseconds,
+//! Steps: `mod+...+key` taps a combo (`mod+key~MS` holds the mods MS after the tap), `key:MS` holds a key for MS milliseconds,
 //! `sleep:MS` waits, `move:X,Y` moves the pointer to output pixel X,Y (absolute),
 //! `click:X,Y` moves there and left-clicks. Modifiers: shift, ctrl, alt, super.
 
@@ -101,6 +101,11 @@ fn main() {
             sleep(ms);
             kb.key(code, false);
         } else {
+            // `combo~MS` keeps the modifiers held MS after the tap (a slow Alt release).
+            let (step, hold) = match step.split_once('~') {
+                Some((combo, ms)) => (combo, Some(ms)),
+                None => (step.as_str(), None),
+            };
             let names: Vec<&str> = step.split('+').collect();
             let (key, mods) = names.split_last().expect("empty step");
             let mods: Vec<u32> = mods.iter().map(|m| key_code(m)).collect();
@@ -109,6 +114,10 @@ fn main() {
             }
             kb.key(key_code(key), true);
             kb.key(key_code(key), false);
+            if let Some(ms) = hold {
+                queue.roundtrip(&mut App).expect("roundtrip");
+                sleep(ms);
+            }
             for &m in mods.iter().rev() {
                 kb.key(m, false);
             }

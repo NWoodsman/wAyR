@@ -217,7 +217,12 @@ impl WayrState {
     ) -> KeyAction {
         if !pressed {
             self.held_keys.remove(&code);
-            return if self.forwarded_keys.remove(&code) {
+            // Modifier releases always go through: the focused client got our modifier
+            // state on focus (e.g. Alt still held from Alt+Enter when rofi maps), and
+            // only a forwarded key carries the update. Swallowing the release left rofi
+            // with Alt stuck, so Return/Escape arrived as Alt+Return/Alt+Escape.
+            let modifier = sym.is_some_and(|s| s.is_modifier_key());
+            return if self.forwarded_keys.remove(&code) || modifier {
                 KeyAction::Forward
             } else {
                 KeyAction::Intercept

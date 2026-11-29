@@ -55,7 +55,7 @@ use smithay::{
             EventLoop, LoopHandle,
             timer::{TimeoutAction, Timer},
         },
-        drm::control::{Device as ControlDevice, ModeTypeFlags, connector, crtc},
+        drm::control::{Device as ControlDevice, Mode as DrmMode, ModeTypeFlags, connector, crtc},
         input::Libinput,
         rustix::fs::OFlags,
         wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags,
@@ -101,6 +101,8 @@ pub struct DrmData {
     loop_handle: LoopHandle<'static, WayrState>,
     scene_id: Id,
     scene_commit: CommitCounter,
+    /// Page flips completed since start; the first one is logged (the output is live).
+    flips: u64,
 }
 
 impl DrmData {
@@ -122,6 +124,8 @@ impl DrmData {
 pub struct DrmChoice {
     pub device: Option<PathBuf>,
     pub connector: Option<String>,
+    /// `WxH` or `WxH@Hz`, e.g. `3840x2160@60`.
+    pub mode: Option<String>,
 }
 
 pub fn init(
@@ -175,7 +179,8 @@ pub fn init(
     drop(panorama);
 
     // Connector, mode and CRTC.
-    let (conn, conn_name, mode, crtc, phys_mm) = choose_output(&drm, choice.connector.as_deref())?;
+    let (conn, conn_name, mode, crtc, phys_mm) =
+        choose_output(&drm, choice.connector.as_deref(), choice.mode.as_deref())?;
     tracing::info!(
         connector = conn_name,
         mode = ?mode.size(),
@@ -256,6 +261,7 @@ pub fn init(
             loop_handle: event_loop.handle(),
             scene_id: Id::new(),
             scene_commit: CommitCounter::default(),
+            flips: 0,
         })),
     )?;
 
@@ -357,8 +363,13 @@ type OutputChoice = (
     (u32, u32),
 );
 
-/// The requested (or first) connected connector, its preferred mode and a CRTC for it.
-fn choose_output(drm: &DrmDevice, wanted: Option<&str>) -> Result<OutputChoice> {
+/// The requested (or first) connected connector, its mode (see [`pick_mode`]) and a CRTC
+/// for it.
+fn choose_output(
+    drm: &DrmDevice,
+    wanted: Option<&str>,
+    wanted_mode: Option<&str>,
+) -> Result<OutputChoice> {
     let res = drm.resource_handles().context("DRM resources")?;
     let mut names = Vec::new();
     for &handle in res.connectors() {
@@ -374,12 +385,7 @@ fn choose_output(drm: &DrmDevice, wanted: Option<&str>) -> Result<OutputChoice> 
         if !connected || wanted.is_some_and(|w| w != name) {
             continue;
         }
-        let Some(&mode) = info
-            .modes()
-            .iter()
-            .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
-            .or_else(|| info.modes().first())
-        else {
+        let Some(mode) = pick_mode(info.modes(), info.size(), wanted_mode)? else {
             continue;
         };
         let crtc = info
@@ -400,6 +406,103 @@ fn choose_output(drm: &DrmDevice, wanted: Option<&str>) -> Result<OutputChoice> 
             names.join(", ")
         ),
         None => bail!("no connected monitor; connectors: {}", names.join(", ")),
+    }
+}
+
+/// The requested mode (`WxH` or `WxH@Hz`; without `@Hz`, the fastest of that size), else
+/// the one the monitor marks preferred, else the best match for the panel: same aspect as
+/// its physical size, then the most pixels, then the highest refresh.
+///
+/// The preferred mode can be missing when the driver drops it, e.g. an LG TV whose EDID
+/// prefers 3840x2160@60 behind an HDMI link limited to 30 Hz at 4K: taking the first mode
+/// there gave 4096x2160@30, the wrong aspect for the 16:9 panel.
+fn pick_mode(
+    modes: &[DrmMode],
+    phys_mm: Option<(u32, u32)>,
+    wanted: Option<&str>,
+) -> Result<Option<DrmMode>> {
+    let list = || {
+        modes
+            .iter()
+            .map(|m| format!("{}x{}@{}", m.size().0, m.size().1, m.vrefresh()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    tracing::debug!(modes = list(), "connector modes");
+    if let Some(w) = wanted {
+        let (size, hz) = parse_mode(w)?;
+        return modes
+            .iter()
+            .filter(|m| m.size() == size && hz.is_none_or(|hz| m.vrefresh() == hz))
+            .max_by_key(|m| m.vrefresh())
+            .copied()
+            .map(Some)
+            .ok_or_else(|| anyhow!("mode {w} not offered; modes: {}", list()));
+    }
+    if let Some(m) = modes
+        .iter()
+        .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
+    {
+        return Ok(Some(*m));
+    }
+    let aspect_ok = |m: &DrmMode| match phys_mm {
+        Some((pw, ph)) if pw > 0 && ph > 0 => {
+            let (w, h) = m.size();
+            let (a, b) = (w as f64 / h as f64, pw as f64 / ph as f64);
+            (a / b - 1.0).abs() < 0.03
+        }
+        _ => true,
+    };
+    let best = modes
+        .iter()
+        .max_by_key(|m| {
+            (
+                aspect_ok(m),
+                m.size().0 as u32 * m.size().1 as u32,
+                m.vrefresh(),
+            )
+        })
+        .copied();
+    if let Some(m) = best {
+        tracing::info!(
+            chosen = format!("{}x{}@{}", m.size().0, m.size().1, m.vrefresh()),
+            modes = list(),
+            "no preferred mode; picked the best match (override with --drm-mode)"
+        );
+    }
+    Ok(best)
+}
+
+/// `WxH` or `WxH@Hz`.
+fn parse_mode(s: &str) -> Result<((u16, u16), Option<u32>)> {
+    let bad = || anyhow!("mode {s:?}: expected WxH or WxH@Hz, e.g. 3840x2160@60");
+    let (size, hz) = match s.split_once('@') {
+        Some((size, hz)) => (size, Some(hz.trim().parse().map_err(|_| bad())?)),
+        None => (s, None),
+    };
+    let (w, h) = size.split_once('x').ok_or_else(bad)?;
+    Ok((
+        (
+            w.trim().parse().map_err(|_| bad())?,
+            h.trim().parse().map_err(|_| bad())?,
+        ),
+        hz,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_mode;
+
+    #[test]
+    fn parses_modes() {
+        assert_eq!(
+            parse_mode("3840x2160@60").unwrap(),
+            ((3840, 2160), Some(60))
+        );
+        assert_eq!(parse_mode("1920x1080").unwrap(), ((1920, 1080), None));
+        assert!(parse_mode("1920").is_err());
+        assert!(parse_mode("1920x1080@fast").is_err());
     }
 }
 
@@ -444,6 +547,10 @@ fn vblank(state: &mut WayrState) {
     if let Err(err) = d.compositor.frame_submitted() {
         tracing::warn!(?err, "frame_submitted");
     }
+    if d.flips == 0 {
+        tracing::info!("first page flip completed: the GPU is scanning out");
+    }
+    d.flips += 1;
     d.frame_pending = false;
     render(state);
 }
@@ -526,6 +633,26 @@ impl RenderElement<GlesRenderer> for SceneElement {
             tracing::error!(?err, "scene pass failed");
         }
         Ok(())
+    }
+}
+
+/// Diagnostics: a queued first frame whose flip never completes means the driver
+/// accepted the modeset but isn't scanning out (a dark monitor with no error otherwise).
+fn warn_if_no_flip(d: &mut DrmData) {
+    let res = d.loop_handle.insert_source(
+        Timer::from_duration(Duration::from_secs(2)),
+        |_, _, state| {
+            if let Backend::Drm(d) = &state.backend
+                && d.flips == 0
+                && d.active
+            {
+                tracing::warn!("no page flip completed 2s after the first frame was queued");
+            }
+            TimeoutAction::Drop
+        },
+    );
+    if let Err(err) = res {
+        tracing::error!(?err, "failed to schedule flip check");
     }
 }
 
@@ -627,7 +754,12 @@ fn render(state: &mut WayrState) {
         .render_frame(&mut d.renderer, &elements, CLEAR_COLOR, FrameFlags::DEFAULT)
     {
         Ok(result) if !result.is_empty => match d.compositor.queue_frame(()) {
-            Ok(()) => d.frame_pending = true,
+            Ok(()) => {
+                d.frame_pending = true;
+                if d.flips == 0 {
+                    warn_if_no_flip(d);
+                }
+            }
             Err(err) => {
                 tracing::warn!(?err, "queue_frame failed");
                 schedule_idle_redraw(d);

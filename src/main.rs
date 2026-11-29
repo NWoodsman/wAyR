@@ -42,6 +42,10 @@ struct Cli {
     #[arg(long)]
     drm_connector: Option<String>,
 
+    /// Standalone: the mode, WxH or WxH@Hz (default: the monitor's preferred one).
+    #[arg(long)]
+    drm_mode: Option<String>,
+
     /// Start in 3D space (default) or the flat 2D desktop.
     #[arg(long, value_enum, default_value = "3d")]
     view: scene::ViewMode,
@@ -87,6 +91,10 @@ fn main() -> Result<()> {
                     .drm_connector
                     .clone()
                     .or_else(|| config.file.drm.connector.clone()),
+                mode: cli
+                    .drm_mode
+                    .clone()
+                    .or_else(|| config.file.drm.mode.clone()),
             };
             backend::drm::init(&mut event_loop, display, config, choice)?
         }

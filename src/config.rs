@@ -30,7 +30,7 @@ pub struct ConfigFile {
     pub drm: DrmConfig,
 }
 
-/// Standalone backend choices (`--drm-device` / `--drm-connector` override these).
+/// Standalone backend choices (`--drm-device` / `--drm-connector` / `--drm-mode` override these).
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct DrmConfig {
@@ -38,6 +38,8 @@ pub struct DrmConfig {
     pub device: Option<String>,
     /// Connector name, e.g. "HDMI-A-1" or "DP-2". Default: the first connected one.
     pub connector: Option<String>,
+    /// "WxH" or "WxH@Hz", e.g. "3840x2160@60". Default: the monitor's preferred mode.
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
