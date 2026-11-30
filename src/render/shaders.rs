@@ -1,19 +1,29 @@
 //! GLSL ES 3.00 shaders for the scene pass.
 
 /// Overlay geometry already in NDC (outlines, reticle).
+///
+/// `a_edge` antialiases strokes: (distance across the stroke from its center line,
+/// distance along it from its midpoint, half width, half length), all in pixels. Plain
+/// overlays leave the attribute array off, and its constant makes coverage 1.
 pub const OVERLAY_VS: &str = r#"#version 300 es
 layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec4 a_edge;
+out vec4 v_edge;
 void main() {
+    v_edge = a_edge;
     gl_Position = vec4(a_pos, 1.0);
 }
 "#;
 
 pub const OVERLAY_FS: &str = r#"#version 300 es
-precision mediump float;
+precision highp float;
 uniform vec4 u_color;
+in vec4 v_edge;
 out vec4 o_color;
 void main() {
-    o_color = u_color;
+    // Box-filtered coverage of a pixel against the stroke's two pairs of edges.
+    vec2 cov = clamp(v_edge.zw + 0.5 - abs(v_edge.xy), 0.0, 1.0);
+    o_color = u_color * (cov.x * cov.y); // premultiplied
 }
 "#;
 

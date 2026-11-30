@@ -62,12 +62,13 @@ pub fn overlay_elements(
 ) -> Vec<CursorRenderElement<GlesRenderer>> {
     // 2D: cursor at the pointer. 3D: at the host pointer when it's free (unlocked or
     // Insert); hidden behind the reticle while locked.
+    let scale = output.current_scale().fractional_scale();
     let cursor_at = match inputs {
         None => Some(pointer_pos),
         Some(i) => i.cursor_at,
     };
     let mut elements = match cursor_at {
-        Some(pos) => cursor.render_elements(renderer, pos, 1.0),
+        Some(pos) => cursor.render_elements(renderer, pos, scale),
         None => Vec::new(),
     };
     if inputs.is_some() {
@@ -95,8 +96,8 @@ pub fn overlay_elements(
         >(
             window,
             renderer,
-            location.to_physical_precise_round(1.0),
-            Scale::from(1.0),
+            location.to_physical_precise_round(scale),
+            Scale::from(scale),
             1.0,
         ));
     }
@@ -117,7 +118,8 @@ pub struct SceneInputs {
     pub shadows: Vec<glam::Mat4>,
     pub outlines: Vec<Outline>,
     pub reticle: bool,
-    pub hot_corner: bool,
+    /// The hot corner's size in output pixels, while it's lit.
+    pub hot_corner: Option<f32>,
     /// Where to draw the pointer cursor, if visible.
     pub cursor_at: Option<Point<f64, Logical>>,
 }
@@ -183,7 +185,8 @@ impl SceneInputs {
             shadows,
             outlines,
             reticle: locked,
-            hot_corner: state.input_mode == InputMode::Insert && state.in_hot_corner(),
+            hot_corner: (state.input_mode == InputMode::Insert && state.in_hot_corner())
+                .then_some(crate::input::HOT_CORNER_PX as f32 * state.config.output_scale as f32),
             cursor_at: (!locked).then_some(state.screen_pointer),
         }
     }
@@ -191,11 +194,13 @@ impl SceneInputs {
 
 /// Composite every panel (toplevel + subsurfaces) and every popup tree into textures and
 /// pair them with their placement. Textures are cached per surface and get mipmaps.
+/// `scale` is the output scale: clients draw at it, so textures are that much denser.
 pub fn build_quads(
     renderer: &mut GlesRenderer,
     scene: &SceneRenderer,
     cache: &mut TextureCache,
     inputs: &SceneInputs,
+    scale: f64,
 ) -> (Vec<PanelDraw>, Vec<PanelDraw>) {
     let mut used = HashSet::new();
     let mut quad = |renderer: &mut GlesRenderer,
@@ -204,7 +209,15 @@ pub fn build_quads(
                     surface_origin: Point<i32, Logical>,
                     geom: &PanelGeom| {
         let bbox = Rectangle::new(geom.origin_px.into(), geom.size_px.into());
-        let tex = composite_tree(renderer, cache, &mut used, surface, surface_origin, bbox)?;
+        let tex = composite_tree(
+            renderer,
+            cache,
+            &mut used,
+            surface,
+            surface_origin,
+            bbox,
+            scale,
+        )?;
         let _ = renderer.with_context(|_| scene.generate_mipmaps(tex.tex_id()));
         Some(PanelDraw {
             tex_id: tex.tex_id(),
@@ -241,7 +254,8 @@ pub fn build_quads(
 }
 
 /// Render one surface tree (no popups) into a cached texture covering `bbox`
-/// (window-local), with the tree's root surface at `surface_origin`.
+/// (window-local), with the tree's root surface at `surface_origin`, at `scale` texels per
+/// logical pixel.
 fn composite_tree(
     renderer: &mut GlesRenderer,
     cache: &mut TextureCache,
@@ -249,10 +263,12 @@ fn composite_tree(
     surface: &WlSurface,
     surface_origin: Point<i32, Logical>,
     bbox: Rectangle<i32, Logical>,
+    scale: f64,
 ) -> Option<GlesTexture> {
     let key = surface.id();
     used.insert(key.clone());
-    let buffer_size: Size<i32, Buffer> = (bbox.size.w, bbox.size.h).into();
+    let size: Size<i32, Physical> = bbox.size.to_f64().to_physical(scale).to_i32_round();
+    let buffer_size: Size<i32, Buffer> = (size.w, size.h).into();
     let mut tex = match cache.get(&key) {
         Some(t) if t.size() == buffer_size => t.clone(),
         _ => {
@@ -270,18 +286,24 @@ fn composite_tree(
     }
     let location = (surface_origin - bbox.loc)
         .to_f64()
-        .to_physical(1.0)
+        .to_physical(scale)
         .to_i32_round();
     let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-        render_elements_from_surface_tree(renderer, surface, location, 1.0, 1.0, Kind::Unspecified);
+        render_elements_from_surface_tree(
+            renderer,
+            surface,
+            location,
+            scale,
+            1.0,
+            Kind::Unspecified,
+        );
 
-    let size: Size<i32, Physical> = (bbox.size.w, bbox.size.h).into();
     let full = Rectangle::from_size(size);
     let result = (|| -> Result<SyncPoint> {
         let mut target = renderer.bind(&mut tex)?;
         let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
         frame.clear(Color32F::new(0.0, 0.0, 0.0, 0.0), &[full])?;
-        draw_render_elements(&mut frame, 1.0, &elements, &[full])?;
+        draw_render_elements(&mut frame, scale, &elements, &[full])?;
         Ok(frame.finish()?)
     })();
     match result {
@@ -303,6 +325,7 @@ pub fn layer_elements(
     layers: &[WlrLayer],
 ) -> Vec<CursorRenderElement<GlesRenderer>> {
     let map = layer_map_for_output(output);
+    let scale = output.current_scale().fractional_scale();
     let mut elements = Vec::new();
     for &layer in layers {
         for surface in map.layers_on(layer).rev() {
@@ -314,8 +337,8 @@ pub fn layer_elements(
             >(
                 surface,
                 renderer,
-                geo.loc.to_physical_precise_round(1.0),
-                Scale::from(1.0),
+                geo.loc.to_physical_precise_round(scale),
+                Scale::from(scale),
                 1.0,
             ));
         }

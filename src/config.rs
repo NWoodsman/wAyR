@@ -28,6 +28,23 @@ pub struct ConfigFile {
     pub rule: Vec<Rule>,
     pub bindings: BindingsConfig,
     pub drm: DrmConfig,
+    pub output: OutputConfig,
+}
+
+/// The output as clients see it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OutputConfig {
+    /// Clients render this much bigger (HiDPI-style): windows get the output size divided
+    /// by it and draw at that density. Fractional values work for clients that support
+    /// wp_fractional_scale (others draw at the next integer and are scaled down).
+    pub scale: f64,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self { scale: 1.0 }
+    }
 }
 
 /// Standalone backend choices (`--drm-device` / `--drm-connector` / `--drm-mode` override these).
@@ -216,6 +233,8 @@ pub struct Config {
     pub bindings: Bindings,
     pub seeds: Vec<(usize, crate::rostrum::Pose, Option<LayoutKind>)>,
     pub rules: Vec<Rule>,
+    /// `[output] scale`, snapped to 1/120.
+    pub output_scale: f64,
 }
 
 impl Default for Config {
@@ -269,7 +288,13 @@ impl Config {
                 return Err("a rule needs app_id or title".into());
             }
         }
+        let scale = file.output.scale;
+        if !(0.5..=4.0).contains(&scale) {
+            return Err(format!("output scale {scale} is not 0.5–4"));
+        }
         Ok(Self {
+            // wp_fractional_scale speaks 120ths.
+            output_scale: (scale * 120.0).round() / 120.0,
             default_layout: layout(&file.panels.default_layout)?,
             focus: parse_color(&file.colors.focus)?,
             aim: parse_color(&file.colors.aim)?,
@@ -649,7 +674,11 @@ impl crate::state::WayrState {
         if config.file.environment.panorama != self.config.file.environment.panorama {
             tracing::info!("the panorama is read at startup; restart to change it");
         }
+        let rescale = config.output_scale != self.config.output_scale;
         self.config = config;
+        if rescale {
+            self.apply_output_scale();
+        }
         self.scene_dirty = true;
         tracing::info!("config reloaded");
     }

@@ -725,7 +725,13 @@ fn render(state: &mut WayrState) {
     if let Some(inputs) = inputs {
         let (panels, popups) = {
             let scene = d.scene.borrow();
-            frame::build_quads(&mut d.renderer, &scene, &mut d.tree_textures, &inputs)
+            frame::build_quads(
+                &mut d.renderer,
+                &scene,
+                &mut d.tree_textures,
+                &inputs,
+                d.output.current_scale().fractional_scale(),
+            )
         };
         d.scene_commit.increment();
         let aspect = d.size.0 as f32 / d.size.1.max(1) as f32;
@@ -743,9 +749,7 @@ fn render(state: &mut WayrState) {
             shadows: inputs.shadows,
             outlines: inputs.outlines,
             reticle: inputs.reticle,
-            hot_corner: inputs
-                .hot_corner
-                .then_some(crate::input::HOT_CORNER_PX as f32),
+            hot_corner: inputs.hot_corner,
         }));
     }
 

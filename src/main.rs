@@ -104,6 +104,7 @@ fn main() -> Result<()> {
         state.watch_config(&event_loop.handle(), path);
     }
 
+    state.apply_output_scale();
     state.view = cli.view;
     tracing::info!(socket = ?state.socket_name, view = ?state.view, "listening");
 

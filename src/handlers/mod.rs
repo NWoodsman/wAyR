@@ -2,6 +2,7 @@
 
 mod compositor;
 mod layer_shell;
+pub mod scale;
 mod xdg_shell;
 
 use std::os::fd::OwnedFd;

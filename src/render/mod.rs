@@ -70,12 +70,22 @@ struct Programs {
     panel_external: Option<glow::Program>,
 }
 
+/// The scene is drawn into a multisampled FBO (antialiased panel edges), resolved into
+/// a single-sample one, then flipped into Smithay's target. GLES 3 only resolves
+/// multisample blits between same-size rectangles, hence the extra step.
 struct Target {
+    /// Multisampled color + depth: everything is drawn here.
+    msaa_fbo: glow::Framebuffer,
+    msaa_color: glow::Renderbuffer,
+    msaa_depth: glow::Renderbuffer,
+    /// Single-sample resolve target.
     fbo: glow::Framebuffer,
     color: glow::Texture,
-    depth: glow::Renderbuffer,
     size: (i32, i32),
 }
+
+/// MSAA samples for the scene (clamped to what the driver offers).
+const SCENE_SAMPLES: i32 = 4;
 
 pub struct SceneRenderer {
     gl: glow::Context,
@@ -155,7 +165,6 @@ impl SceneRenderer {
             gl.bind_vertex_array(Some(overlay_vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(overlay_vbo));
             gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 12, 0);
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
 
@@ -211,11 +220,11 @@ impl SceneRenderer {
             self.gl
                 .get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING)
         };
-        let target_fbo = self.ensure_target(size)?;
+        let (draw_fbo, target_fbo) = self.ensure_target(size)?;
         let gl = &self.gl;
 
         unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target_fbo));
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(draw_fbo));
             gl.viewport(0, 0, size.0, size.1);
             gl.disable(glow::SCISSOR_TEST);
             gl.clear_color(0.0, 0.0, 0.0, 1.0);
@@ -271,8 +280,8 @@ impl SceneRenderer {
             self.gl.depth_mask(false);
         }
         for outline in outlines {
-            if let Some(tris) = outline_triangles(outline, projection * view, size_f) {
-                unsafe { self.draw_overlay(&tris, outline.color) };
+            if let Some(verts) = outline_triangles(outline, projection * view, size_f) {
+                unsafe { self.draw_overlay_aa(&verts, outline.color) };
             }
         }
         if let Some(px) = hot_corner {
@@ -299,6 +308,21 @@ impl SceneRenderer {
         // store the top row first, so flip vertically.
         let gl = &self.gl;
         unsafe {
+            // Resolve the samples (same rectangle: required for multisample blits).
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(draw_fbo));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(target_fbo));
+            gl.blit_framebuffer(
+                0,
+                0,
+                size.0,
+                size.1,
+                0,
+                0,
+                size.0,
+                size.1,
+                glow::COLOR_BUFFER_BIT,
+                glow::NEAREST,
+            );
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target_fbo));
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, smithay_fbo);
             gl.blit_framebuffer(
@@ -395,12 +419,22 @@ impl SceneRenderer {
 
     /// Draw NDC triangles in a flat, non-premultiplied color.
     unsafe fn draw_overlay(&self, tris: &[[f32; 3]], color: [f32; 4]) {
-        if tris.is_empty() {
+        unsafe { self.draw_overlay_raw(bytemuck_f32(tris.as_flattened()), 3, color) }
+    }
+
+    /// Antialiased strokes: position plus the `a_edge` attribute (see `OVERLAY_VS`).
+    unsafe fn draw_overlay_aa(&self, verts: &[[f32; 7]], color: [f32; 4]) {
+        unsafe { self.draw_overlay_raw(bytemuck_f32(verts.as_flattened()), 7, color) }
+    }
+
+    unsafe fn draw_overlay_raw(&self, data: &[u8], floats: i32, color: [f32; 4]) {
+        let count = data.len() as i32 / (floats * 4);
+        if count == 0 {
             return;
         }
         let gl = &self.gl;
-        let flat: Vec<f32> = tris.iter().flatten().copied().collect();
         let [r, g, b, a] = color;
+        let stride = floats * 4;
         unsafe {
             gl.use_program(Some(self.programs.overlay));
             let loc = gl.get_uniform_location(self.programs.overlay, "u_color");
@@ -408,45 +442,87 @@ impl SceneRenderer {
             gl.uniform_4_f32(loc.as_ref(), r * a, g * a, b * a, a);
             gl.bind_vertex_array(Some(self.overlay_vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.overlay_vbo));
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck_f32(&flat), glow::STREAM_DRAW);
-            gl.draw_arrays(glow::TRIANGLES, 0, tris.len() as i32);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, data, glow::STREAM_DRAW);
+            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
+            if floats == 7 {
+                gl.enable_vertex_attrib_array(1);
+                gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, stride, 12);
+            } else {
+                // Constant edge: far inside a huge stroke, so full coverage.
+                gl.disable_vertex_attrib_array(1);
+                gl.vertex_attrib_4_f32(1, 0.0, 0.0, 1e6, 1e6);
+            }
+            gl.draw_arrays(glow::TRIANGLES, 0, count);
+            gl.disable_vertex_attrib_array(1);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
         }
     }
 
-    fn ensure_target(&mut self, size: (i32, i32)) -> Result<glow::Framebuffer> {
+    /// The (multisampled draw, resolve) FBOs for `size`, recreated on resize.
+    fn ensure_target(
+        &mut self,
+        size: (i32, i32),
+    ) -> Result<(glow::Framebuffer, glow::Framebuffer)> {
         if let Some(t) = &self.target
             && t.size == size
         {
-            return Ok(t.fbo);
+            return Ok((t.msaa_fbo, t.fbo));
         }
         let gl = &self.gl;
         unsafe {
             if let Some(old) = self.target.take() {
+                gl.delete_framebuffer(old.msaa_fbo);
+                gl.delete_renderbuffer(old.msaa_color);
+                gl.delete_renderbuffer(old.msaa_depth);
                 gl.delete_framebuffer(old.fbo);
                 gl.delete_texture(old.color);
-                gl.delete_renderbuffer(old.depth);
             }
+            let samples = SCENE_SAMPLES
+                .min(gl.get_parameter_i32(glow::MAX_SAMPLES))
+                .max(1);
+
+            let msaa_color = gl.create_renderbuffer().map_err(|e| anyhow!(e))?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(msaa_color));
+            gl.renderbuffer_storage_multisample(
+                glow::RENDERBUFFER,
+                samples,
+                glow::RGBA8,
+                size.0,
+                size.1,
+            );
+            let msaa_depth = gl.create_renderbuffer().map_err(|e| anyhow!(e))?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(msaa_depth));
+            gl.renderbuffer_storage_multisample(
+                glow::RENDERBUFFER,
+                samples,
+                glow::DEPTH_COMPONENT24,
+                size.0,
+                size.1,
+            );
+            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            let msaa_fbo = gl.create_framebuffer().map_err(|e| anyhow!(e))?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(msaa_fbo));
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::RENDERBUFFER,
+                Some(msaa_color),
+            );
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::DEPTH_ATTACHMENT,
+                glow::RENDERBUFFER,
+                Some(msaa_depth),
+            );
+            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                return Err(anyhow!("scene MSAA FBO incomplete: 0x{status:x}"));
+            }
+
             let color = gl.create_texture().map_err(|e| anyhow!(e))?;
             gl.bind_texture(glow::TEXTURE_2D, Some(color));
             gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::RGBA8, size.0, size.1);
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MIN_FILTER,
-                glow::LINEAR as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MAG_FILTER,
-                glow::LINEAR as i32,
-            );
             gl.bind_texture(glow::TEXTURE_2D, None);
-
-            let depth = gl.create_renderbuffer().map_err(|e| anyhow!(e))?;
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, size.0, size.1);
-            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-
             let fbo = gl.create_framebuffer().map_err(|e| anyhow!(e))?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
             gl.framebuffer_texture_2d(
@@ -456,24 +532,20 @@ impl SceneRenderer {
                 Some(color),
                 0,
             );
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::DEPTH_ATTACHMENT,
-                glow::RENDERBUFFER,
-                Some(depth),
-            );
             let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
             if status != glow::FRAMEBUFFER_COMPLETE {
-                return Err(anyhow!("scene FBO incomplete: 0x{status:x}"));
+                return Err(anyhow!("scene resolve FBO incomplete: 0x{status:x}"));
             }
-            tracing::debug!(?size, "scene target (re)created");
+            tracing::info!(?size, samples, "scene target (re)created");
             self.target = Some(Target {
+                msaa_fbo,
+                msaa_color,
+                msaa_depth,
                 fbo,
                 color,
-                depth,
                 size,
             });
-            Ok(fbo)
+            Ok((msaa_fbo, fbo))
         }
     }
 
@@ -490,9 +562,12 @@ impl SceneRenderer {
     }
 }
 
-/// Screen-space quads along each projected edge, `width_px` wide, as NDC triangles.
+/// Screen-space quads along each projected edge, `width_px` wide, as NDC triangles with
+/// per-vertex edge distances for antialiasing (see `OVERLAY_VS`). Each quad reaches 1 px
+/// past the stroke so the fragment shader can fade the edge.
 /// Skips outlines with a corner behind the camera (no near-plane clipping yet).
-fn outline_triangles(outline: &Outline, view_proj: Mat4, size: Vec2) -> Option<Vec<[f32; 3]>> {
+fn outline_triangles(outline: &Outline, view_proj: Mat4, size: Vec2) -> Option<Vec<[f32; 7]>> {
+    const FRINGE: f32 = 1.0;
     let half_size = size * 0.5;
     let mut pts = [(Vec2::ZERO, 0.0f32); 4];
     for (i, c) in outline.corners.iter().enumerate() {
@@ -510,20 +585,27 @@ fn outline_triangles(outline: &Outline, view_proj: Mat4, size: Vec2) -> Option<V
     for i in 0..4 {
         let (a, za) = pts[i];
         let (b, zb) = pts[(i + 1) % 4];
+        let len = (b - a).length();
         let d = (b - a).normalize_or_zero();
         let n = Vec2::new(-d.y, d.x);
-        // Extend along the edge so corners close.
-        let (a, b) = (a - d * h, b + d * h);
-        let v = |p: Vec2, z: f32| {
-            let q = p / half_size;
-            [q.x, q.y, z - bias]
+        // The stroke runs h past each end so corners close; the geometry adds the fringe.
+        let half_len = len / 2.0 + h;
+        let mid = (a + b) / 2.0;
+        let v = |along: f32, side: f32| {
+            let t = ((along + len / 2.0) / len.max(1e-3)).clamp(0.0, 1.0);
+            let q = (mid + d * along + n * side) / half_size;
+            [
+                q.x,
+                q.y,
+                za + (zb - za) * t - bias,
+                side,
+                along,
+                h,
+                half_len,
+            ]
         };
-        let quad = [
-            v(a - n * h, za),
-            v(b - n * h, zb),
-            v(b + n * h, zb),
-            v(a + n * h, za),
-        ];
+        let (l, w) = (half_len + FRINGE, h + FRINGE);
+        let quad = [v(-l, -w), v(l, -w), v(l, w), v(-l, w)];
         tris.extend_from_slice(&[quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]);
     }
     Some(tris)

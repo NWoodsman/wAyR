@@ -148,6 +148,7 @@ impl WayrState {
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
+        crate::handlers::scale::init_globals(&dh);
         let foreign_toplevels = crate::protocols::foreign_toplevel::ForeignToplevelState::new(&dh);
         let workspaces = crate::protocols::workspace::WorkspaceState::new(&dh);
         let layer_shell_state =

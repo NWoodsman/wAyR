@@ -766,7 +766,13 @@ fn render(state: &mut WayrState, force_commit: bool) {
     );
     let spaces: [&Space<Window>; 0] = [];
     let (panels, popups) = match &inputs {
-        Some(i) => frame::build_quads(&mut data.renderer, &data.scene, &mut data.tree_textures, i),
+        Some(i) => frame::build_quads(
+            &mut data.renderer,
+            &data.scene,
+            &mut data.tree_textures,
+            i,
+            data.output.current_scale().fractional_scale(),
+        ),
         None => (Vec::new(), Vec::new()),
     };
 
@@ -791,6 +797,7 @@ fn render(state: &mut WayrState, force_commit: bool) {
                 &popups,
                 inputs,
                 &cursor_elements,
+                data.output.current_scale().fractional_scale(),
             ) {
                 Ok(sync) => {
                     if let Err(err) = sync.wait() {
@@ -1002,6 +1009,7 @@ fn render_scene(
     popups: &[PanelDraw],
     inputs: &frame::SceneInputs,
     cursor: &[CursorRenderElement<GlesRenderer>],
+    scale: f64,
 ) -> Result<SyncPoint> {
     let mut frame = renderer.render(target, size.into(), Transform::Normal)?;
     let aspect = size.0 as f32 / size.1.max(1) as f32;
@@ -1016,14 +1024,12 @@ fn render_scene(
             shadows: &inputs.shadows,
             outlines: &inputs.outlines,
             reticle: inputs.reticle,
-            hot_corner: inputs
-                .hot_corner
-                .then_some(crate::input::HOT_CORNER_PX as f32),
+            hot_corner: inputs.hot_corner,
         })
     })??;
     // The 2D cursor goes on top of the 3D frame.
     let full = Rectangle::from_size(size.into());
-    draw_render_elements(&mut frame, 1.0, cursor, &[full])?;
+    draw_render_elements(&mut frame, scale, cursor, &[full])?;
     Ok(frame.finish()?)
 }
 

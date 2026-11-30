@@ -27,6 +27,9 @@ aim = "#ffe61a"          # window under the reticle
 insert = "#338cff"       # focused window in Insert mode
 border_width_px = 2.0
 
+[output]
+scale = 1.0              # apps draw this much bigger (HiDPI); 1.5, 2 etc. for a TV
+
 [commands]
 # terminal = "foot"          # default: $TERMINAL, else foot
 # launcher = "rofi -show drun"  # default: $WAYR_LAUNCHER, else rofi
