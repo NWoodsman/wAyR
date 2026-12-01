@@ -21,6 +21,10 @@ use crate::{
 };
 
 const TWEEN_SECS: f32 = 0.35;
+/// Push/pull: distance factor per wheel notch, and the allowed range (meters).
+const PUSH_FACTOR: f32 = 1.1;
+const PUSH_MIN_M: f32 = 0.3;
+const PUSH_MAX_M: f32 = 50.0;
 
 /// Where a window lives in a free or tile layout.
 #[derive(Debug, Clone, Copy)]
@@ -38,6 +42,31 @@ pub struct Tween {
 }
 
 impl WayrState {
+    /// `Shift+Alt+wheel`: move a free panel along the line from the camera through it,
+    /// `notches` steps outward (negative: inward), keeping its orientation. Free layout
+    /// only: tile and row panels are placed by their layout.
+    pub fn push_panel(&mut self, window: &Window, notches: i32) {
+        let kind = self.rostrums.layout(self.rostrum_of(window));
+        if kind != LayoutKind::Free {
+            tracing::debug!(?kind, "push/pull needs the free layout");
+            return;
+        }
+        let Some(Placement::Free(pose)) = self.placements.get(window).copied() else {
+            return;
+        };
+        let offset = pose.position - self.camera.position;
+        let distance = offset.length();
+        if distance < 1e-3 {
+            return;
+        }
+        let to = (distance * PUSH_FACTOR.powi(notches)).clamp(PUSH_MIN_M, PUSH_MAX_M);
+        let position = self.camera.position + offset * (to / distance);
+        tracing::debug!(id = ?self.window_id(window), from = distance, to, "panel push");
+        self.placements
+            .insert(window.clone(), Placement::Free(Pose { position, ..pose }));
+        self.scene_dirty = true;
+    }
+
     /// Recompute every panel's pose; stores the result for `panel_geometry()`.
     pub fn update_layout(&mut self) {
         let Some(output) = self.usable_area() else {

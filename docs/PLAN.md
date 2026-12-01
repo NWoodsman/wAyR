@@ -204,6 +204,10 @@ which waypipe forwards.
   - `radial`: panels on an arc (or cylinder rows) of radius `r`, each facing the center.
   - `stack`: horizontal row at the same distance, flat or slightly curved.
 - A hotkey cycles the current rostrum's layout, and its panels tween to their new poses.
+- **Push/pull (free layout only):** `Shift+Alt+wheel` in Navigate moves the aimed (or
+  focused) panel along the line from the camera through it, 10% of its distance per notch
+  (0.3–50 m), keeping its orientation; scrolling up pulls it closer. Tile and row panels
+  are placed by their layout and ignore it.
 - **Rebinding a rostrum** (`Ctrl+Shift+N`) moves its anchor to the current camera pose, and
   its panels tween along with it.
 - **Tweens:** time-based, with lerp for positions, slerp for rotations, and easing

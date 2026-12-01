@@ -637,7 +637,7 @@ impl WayrState {
 
     pub fn handle_pointer_axis(&mut self, frame: AxisFrame) {
         if self.view == ViewMode::Space3D && self.input_mode == InputMode::Navigate {
-            self.resize_panel_wheel(&frame);
+            self.navigate_wheel(&frame);
             return;
         }
         let Some(pointer) = self.seat.get_pointer() else {

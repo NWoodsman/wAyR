@@ -1,5 +1,7 @@
 //! Per-window panel size: `Ctrl+wheel` grows or shrinks a panel's width, `Ctrl+Shift+wheel`
-//! its height (Navigate only; in Insert and 2D the wheel belongs to the app).
+//! its height (Navigate only; in Insert and 2D the wheel belongs to the app). This module
+//! also dispatches the other Navigate wheel combo, `Shift+Alt+wheel` (push/pull, see
+//! `layout::push_panel`).
 //!
 //! The size is the window's real pixel size (the app reflows), stored as a factor of
 //! the usable area so it follows output-scale and exclusive-zone changes. Pixel density
@@ -34,11 +36,15 @@ const CONTINUOUS_PER_NOTCH: f64 = 15.0;
 /// Enter 2D anyway if a client never commits the full-screen size.
 const FILL_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Which dimension the wheel changes.
+/// What a wheel combo does in Navigate.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Dim {
+enum WheelAction {
+    /// Ctrl: panel width.
     Width,
+    /// Ctrl+Shift: panel height.
     Height,
+    /// Shift+Alt: push/pull a free panel along the view.
+    Depth,
 }
 
 /// Size `factor` × `area`, at least 1 px.
@@ -142,18 +148,21 @@ impl WayrState {
         }
     }
 
-    /// `Ctrl(+Shift)+wheel` in Navigate. Returns whether the event was used.
-    pub fn resize_panel_wheel(&mut self, frame: &AxisFrame) -> bool {
+    /// The wheel in Navigate: `Ctrl(+Shift)` resizes, `Shift+Alt` pushes/pulls. Returns
+    /// whether the event was used. Scrolling up grows (or pulls the panel closer).
+    pub fn navigate_wheel(&mut self, frame: &AxisFrame) -> bool {
         if self.input_mode != InputMode::Navigate {
             return false;
         }
         let Some(mods) = self.seat.get_keyboard().map(|k| k.modifier_state()) else {
             return false;
         };
-        if !mods.ctrl || mods.alt || mods.logo {
-            return false;
-        }
-        let dim = if mods.shift { Dim::Height } else { Dim::Width };
+        let action = match (mods.ctrl, mods.shift, mods.alt, mods.logo) {
+            (true, false, false, false) => WheelAction::Width,
+            (true, true, false, false) => WheelAction::Height,
+            (false, true, true, false) => WheelAction::Depth,
+            _ => return false,
+        };
         // Some hosts turn Shift+wheel into horizontal scrolling: take whichever axis moved.
         let pick = |h: f64, v: f64| if v != 0.0 { v } else { h };
         let delta = match frame.v120 {
@@ -174,6 +183,7 @@ impl WayrState {
         // Scrolling up (negative) grows.
         let notches = -(notches as i32);
 
+        // The panel under the reticle, else the focused one.
         let geoms = self.panel_geometry();
         let target = self
             .pointer_locked
@@ -183,13 +193,26 @@ impl WayrState {
         let Some(window) = target else {
             return true;
         };
+        match action {
+            WheelAction::Depth => self.push_panel(&window, -notches),
+            WheelAction::Width | WheelAction::Height => {
+                self.resize_panel(&window, action == WheelAction::Height, notches)
+            }
+        }
+        true
+    }
+
+    /// Step a panel's width (or height) factor by `notches`.
+    fn resize_panel(&mut self, window: &Window, height: bool, notches: i32) {
+        let window = window.clone();
         let (mut w, mut h) = self.panel_factor(&window);
-        match dim {
-            Dim::Width => w = stepped(w, notches),
-            Dim::Height => h = stepped(h, notches),
+        if height {
+            h = stepped(h, notches);
+        } else {
+            w = stepped(w, notches);
         }
         if (w, h) == self.panel_factor(&window) {
-            return true;
+            return;
         }
         tracing::debug!(id = ?self.window_id(&window), w, h, "panel size");
         if (w, h) == (1.0, 1.0) {
@@ -199,7 +222,6 @@ impl WayrState {
         }
         self.apply_window_size(&window);
         self.scene_dirty = true;
-        true
     }
 
     /// Start showing an oversized window at the usable area before flying into 2D.
