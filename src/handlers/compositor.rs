@@ -39,12 +39,14 @@ impl CompositorHandler for WayrState {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            if let Some(window) = self
+            let window = self
                 .space
                 .elements()
                 .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &root))
-            {
+                .cloned();
+            if let Some(window) = window {
                 window.on_commit();
+                self.window_committed(&window);
             }
         }
 

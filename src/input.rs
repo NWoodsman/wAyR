@@ -343,6 +343,9 @@ impl WayrState {
         if self.view != ViewMode::Space3D {
             return false;
         }
+        if let Some(window) = self.fill_ready() {
+            self.enter_2d_with(window);
+        }
         let m = &self.config.bindings.movement;
         let any = |keys: &[u32]| keys.iter().any(|k| self.held_keys.contains(k)) as i32;
         let axis = |pos: &[u32], neg: &[u32]| (any(pos) - any(neg)) as f32;
@@ -634,6 +637,7 @@ impl WayrState {
 
     pub fn handle_pointer_axis(&mut self, frame: AxisFrame) {
         if self.view == ViewMode::Space3D && self.input_mode == InputMode::Navigate {
+            self.resize_panel_wheel(&frame);
             return;
         }
         let Some(pointer) = self.seat.get_pointer() else {

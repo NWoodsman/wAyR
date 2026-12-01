@@ -121,7 +121,8 @@ or `frame.with_context(…)`, and **save and restore the GL state Smithay relies
   back to GL composition, which is still correct, just not zero-copy.
 - **Exit (same hotkey):** switch back to `Space3D` at the 2D-equivalent camera pose, then
   tween back to the stored pose.
-- **Panel size = usable screen area** (output mode minus Waybar's exclusive zone). A panel's
+- **Panel size = usable screen area** by default (output mode minus Waybar's exclusive zone;
+  per-window sizes: decision 4). A panel's
   3D size therefore equals its 2D geometry, so the last 3D frame and the first 2D frame match
   pixel for pixel with no resize. The enter tween targets the *usable* rectangle, not the
   full frustum. If the exclusive zone changes, all panels are reconfigured.
@@ -404,7 +405,7 @@ M8 can move earlier if nested mouselook (M2) proves too awkward.
 | 1 | Input | Two states. Space3D = navigation only. The 2D hotkey switches to Desktop2D with standard desktop input and movement bindings disabled. |
 | 2 | Window placement | Numbered **rostrums** (world anchors) mapped to digits. Each window = `(digit, index)` → pose via the rostrum's layout. |
 | 3 | Waybar | Overlay HUD in 3D. Exclusive zone reserved in 2D. |
-| 4 | Panel size | Screen size, specifically the usable area (output minus Waybar zone), for a seamless 2D handoff. |
+| 4 | Panel size | Default: the usable area (output minus Waybar zone), for a seamless 2D handoff. Per window, `Ctrl+wheel` / `Ctrl+Shift+wheel` (Navigate) resize width / height in 10% steps of the usable area (0.2–3×; the app reflows). In 2D a window that fits keeps its size, centered; a bigger one is resized to the usable area first and gets its size back on leaving 2D (`src/panel_size.rs`). |
 | 5 | XWayland | Out of scope. Wayland only unless major app gaps appear. |
 | 6 | Multi-monitor | One wide viewport with per-output off-axis projections. In 2D, the other outputs stop rendering. |
 | 7 | Hidden windows | Canonical throttling: no frame callbacks, `xdg_toplevel` `suspended`, `wl_surface.leave`, ~1 s watchdog callback. Applies to non-2D panels and to off-frustum panels in 3D. |

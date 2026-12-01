@@ -24,7 +24,9 @@ impl WayrState {
     pub fn toggle_2d(&mut self) {
         match self.view {
             ViewMode::Desktop2D => self.exit_2d(),
-            ViewMode::Space3D if self.pending_2d.is_none() => self.enter_2d(),
+            ViewMode::Space3D if self.pending_2d.is_none() && self.pending_fill.is_none() => {
+                self.enter_2d()
+            }
             ViewMode::Space3D => {}
         }
     }
@@ -35,6 +37,14 @@ impl WayrState {
             tracing::info!("no focused window for 2D");
             return;
         };
+        // Oversized: resize to the screen first; `tick` calls back when it has.
+        if self.begin_fill_2d(&window) {
+            return;
+        }
+        self.enter_2d_with(window);
+    }
+
+    pub fn enter_2d_with(&mut self, window: Window) {
         let Some(to) = self.framing_pose(&window) else {
             return;
         };
@@ -74,6 +84,8 @@ impl WayrState {
         }
         self.view = ViewMode::Space3D;
         self.desktop_window = None;
+        // An oversized window was shown at the screen size; it grows back in 3D.
+        self.end_fill_2d();
         self.scene_dirty = true;
         // The camera still frames the window exactly, so the first 3D frame matches.
         if let Some(ret) = self.return_2d.take() {
@@ -85,21 +97,21 @@ impl WayrState {
     }
 
     /// The camera pose at which `window` lands exactly where 2D draws it: its geometry at
-    /// the usable area (the output minus exclusive zones, e.g. below Waybar).
+    /// its place in the Space (centered in the usable area, see `panel_size`).
     fn framing_pose(&self, window: &Window) -> Option<Pose> {
         let geoms = self.panel_geometry();
         let (_, g) = geoms.iter().find(|(w, _)| w == window)?;
         let output = self.output_area()?;
-        let zone = self.usable_area()?;
+        let origin = self.space.element_location(window)?;
         let ppm = g.ppm();
         // The screen center in window-local pixels (the window geometry's origin is drawn
-        // at the zone's origin). The view axis must pass through that point of the panel.
+        // at `origin`). The view axis must pass through that point of the panel.
         let geo = window.geometry();
         let axis = (
             geo.loc.x as f32 + (output.loc.x as f32 + output.size.w as f32 / 2.0)
-                - zone.loc.x as f32,
+                - origin.x as f32,
             geo.loc.y as f32 + (output.loc.y as f32 + output.size.h as f32 / 2.0)
-                - zone.loc.y as f32,
+                - origin.y as f32,
         );
         let panel_center = (
             g.origin_px.0 as f32 + g.size_px.0 as f32 / 2.0,

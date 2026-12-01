@@ -139,6 +139,7 @@ impl WayrState {
 
         let alive: Vec<Window> = out.iter().map(|(w, _)| w.clone()).collect();
         self.placements.retain(|w, _| self.panels.contains(w));
+        self.panel_factors.retain(|w, _| self.panels.contains(w));
         self.targets.retain(|w, _| alive.contains(w));
         self.tweens.retain(|w, _| alive.contains(w));
         if !self.tweens.is_empty() {

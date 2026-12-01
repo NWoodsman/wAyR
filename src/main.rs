@@ -5,6 +5,7 @@ mod desktop2d;
 mod handlers;
 mod input;
 mod layout;
+mod panel_size;
 mod protocols;
 mod render;
 mod rostrum;

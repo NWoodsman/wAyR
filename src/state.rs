@@ -85,6 +85,14 @@ pub struct WayrState {
     pub scene_dirty: bool,
     /// Gaussian splat environment (loading, sorting).
     pub splats: crate::splat::SplatEnv,
+    /// Window size as a factor of the usable area (absent = 1 × 1); see `panel_size`.
+    pub panel_factors: HashMap<Window, (f32, f32)>,
+    /// An oversized window shown at the usable area while in (or entering) 2D.
+    pub fill_2d: Option<Window>,
+    /// Entering 2D waits for this window to commit the usable-area size (since when).
+    pub pending_fill: Option<(Window, Instant)>,
+    /// Fractional wheel notches not yet applied to a panel size.
+    pub wheel_accum: f64,
     /// Panels outside the view: suspended, left the output, watchdog-only frame callbacks.
     pub hidden: HashSet<Window>,
     pub last_watchdog_ms: u32,
@@ -200,6 +208,10 @@ impl WayrState {
             return_2d: None,
             scene_dirty: true,
             splats: Default::default(),
+            panel_factors: HashMap::new(),
+            fill_2d: None,
+            pending_fill: None,
+            wheel_accum: 0.0,
             hidden: HashSet::new(),
             last_watchdog_ms: 0,
             input_mode: InputMode::Navigate,

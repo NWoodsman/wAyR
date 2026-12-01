@@ -147,8 +147,8 @@ impl WayrState {
         self.space.output_geometry(output)
     }
 
-    /// The area a window occupies in 2D: the output minus exclusive zones (Waybar). Every
-    /// window is this size, so the 3D↔2D handoff needs no resize.
+    /// The output minus exclusive zones (Waybar): a window's default size, and where 2D
+    /// shows windows (`panel_size` sizes and centers them in it).
     pub fn usable_area(&self) -> Option<Rectangle<i32, Logical>> {
         let output = self.space.outputs().next()?;
         let geo = self.space.output_geometry(output)?;
@@ -157,26 +157,20 @@ impl WayrState {
         Some(zone)
     }
 
-    /// Move and reconfigure every toplevel to the current usable area (output resize,
-    /// exclusive zone change).
+    /// Resize and re-place every toplevel for the current usable area (output resize,
+    /// exclusive zone change), keeping each window's size factor.
     pub fn reconfigure_windows(&mut self) {
         let Some(area) = self.usable_area() else {
             return;
         };
-        let size = area.size;
         tracing::debug!(?area, "reconfiguring windows");
+        // Bottom to top, so re-mapping keeps the stacking order.
         let windows: Vec<Window> = self.space.elements().cloned().collect();
-        // Re-mapping keeps the stacking order of `windows` (bottom to top).
         for window in &windows {
-            self.space.map_element(window.clone(), area.loc, false);
+            self.space.unmap_elem(window);
         }
-        for window in self.space.elements() {
-            if let Some(toplevel) = window.toplevel() {
-                toplevel.with_pending_state(|state| state.size = Some(size));
-                if toplevel.is_initial_configure_sent() {
-                    toplevel.send_pending_configure();
-                }
-            }
+        for window in &windows {
+            self.apply_window_size(window);
         }
     }
 

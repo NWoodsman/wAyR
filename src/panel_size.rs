@@ -1,0 +1,265 @@
+//! Per-window panel size: `Ctrl+wheel` grows or shrinks a panel's width, `Ctrl+Shift+wheel`
+//! its height (Navigate only; in Insert and 2D the wheel belongs to the app).
+//!
+//! The size is the window's real pixel size (the app reflows), stored as a factor of
+//! the usable area so it follows output-scale and exclusive-zone changes. Pixel density
+//! is the same for every panel, so a wider window is a physically wider panel.
+//!
+//! 2D (plan §2.3): a window that fits the usable area keeps its size and is centered.
+//! A bigger one is first resized to the usable area (`enter_2d` waits for the client to
+//! commit it), and gets its size back when 2D ends.
+
+// Window hashes by pointer identity, so its interior mutability is harmless as a key.
+#![allow(clippy::mutable_key_type)]
+
+use std::time::{Duration, Instant};
+
+use smithay::{
+    backend::input::AxisSource,
+    desktop::Window,
+    input::pointer::AxisFrame,
+    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
+    utils::{Logical, Point, Rectangle, Size},
+};
+
+use crate::{scene::InputMode, state::WayrState};
+
+/// Factor change per wheel notch.
+pub const STEP: f32 = 0.1;
+pub const MIN_FACTOR: f32 = 0.2;
+pub const MAX_FACTOR: f32 = 3.0;
+/// Axis units per notch when the source has no discrete steps (touchpads): the usual
+/// value of one wheel click.
+const CONTINUOUS_PER_NOTCH: f64 = 15.0;
+/// Enter 2D anyway if a client never commits the full-screen size.
+const FILL_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Which dimension the wheel changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Dim {
+    Width,
+    Height,
+}
+
+/// Size `factor` × `area`, at least 1 px.
+pub fn scaled(area: Size<i32, Logical>, factor: (f32, f32)) -> Size<i32, Logical> {
+    Size::from((
+        ((area.w as f32 * factor.0).round() as i32).max(1),
+        ((area.h as f32 * factor.1).round() as i32).max(1),
+    ))
+}
+
+/// The factor after `notches` steps, snapped to whole tenths (so 1.0 compares exactly)
+/// and clamped.
+pub fn stepped(factor: f32, notches: i32) -> f32 {
+    let tenths = (factor / STEP).round() as i32 + notches;
+    (tenths as f32 / 10.0).clamp(MIN_FACTOR, MAX_FACTOR)
+}
+
+/// Where a window of `size` sits in 2D: centered in `area`, or at its corner if bigger.
+pub fn centered(area: Rectangle<i32, Logical>, size: Size<i32, Logical>) -> Point<i32, Logical> {
+    Point::from((
+        area.loc.x + ((area.size.w - size.w) / 2).max(0),
+        area.loc.y + ((area.size.h - size.h) / 2).max(0),
+    ))
+}
+
+impl WayrState {
+    /// The window's size factor (1, 1 = the usable area).
+    pub fn panel_factor(&self, window: &Window) -> (f32, f32) {
+        self.panel_factors.get(window).copied().unwrap_or((1.0, 1.0))
+    }
+
+    /// The size the window is configured to: its factor of the usable area, or the whole
+    /// usable area while it's shown full-screen in 2D.
+    pub fn window_size(&self, window: &Window, area: Rectangle<i32, Logical>) -> Size<i32, Logical> {
+        if self.fill_2d.as_ref() == Some(window) {
+            return area.size;
+        }
+        scaled(area.size, self.panel_factor(window))
+    }
+
+    /// Whether the window's own size fits the usable area (shown as-is in 2D).
+    pub fn fits_screen(&self, window: &Window) -> bool {
+        let (w, h) = self.panel_factor(window);
+        w <= 1.0 + 1e-4 && h <= 1.0 + 1e-4
+    }
+
+    /// Configure the window to `window_size` and place it for 2D. Call after any change
+    /// of its factor, the usable area, or `fill_2d`.
+    pub fn apply_window_size(&mut self, window: &Window) {
+        let Some(area) = self.usable_area() else {
+            return;
+        };
+        let size = self.window_size(window, area);
+        if let Some(toplevel) = window.toplevel() {
+            let full = size == area.size;
+            toplevel.with_pending_state(|state| {
+                state.size = Some(size);
+                if full {
+                    state.states.set(xdg_toplevel::State::Maximized);
+                } else {
+                    state.states.unset(xdg_toplevel::State::Maximized);
+                }
+            });
+            if toplevel.is_initial_configure_sent() {
+                toplevel.send_pending_configure();
+            }
+        }
+        self.place_window(window, size);
+    }
+
+    /// Map the window where 2D shows it, for `size` (the committed size once known).
+    pub fn place_window(&mut self, window: &Window, size: Size<i32, Logical>) {
+        let Some(area) = self.usable_area() else {
+            return;
+        };
+        let loc = centered(area, size);
+        if self.space.element_location(window) != Some(loc) {
+            self.space.map_element(window.clone(), loc, false);
+        }
+    }
+
+    /// Re-center a window whose committed size differs from what we asked (clients may
+    /// round to their cell size, or ignore us).
+    pub fn window_committed(&mut self, window: &Window) {
+        let size = window.geometry().size;
+        if size.w > 0 && size.h > 0 {
+            self.place_window(window, size);
+        }
+    }
+
+    /// `Ctrl(+Shift)+wheel` in Navigate. Returns whether the event was used.
+    pub fn resize_panel_wheel(&mut self, frame: &AxisFrame) -> bool {
+        if self.input_mode != InputMode::Navigate {
+            return false;
+        }
+        let Some(mods) = self.seat.get_keyboard().map(|k| k.modifier_state()) else {
+            return false;
+        };
+        if !mods.ctrl || mods.alt || mods.logo {
+            return false;
+        }
+        let dim = if mods.shift { Dim::Height } else { Dim::Width };
+        // Some hosts turn Shift+wheel into horizontal scrolling: take whichever axis moved.
+        let pick = |h: f64, v: f64| if v != 0.0 { v } else { h };
+        let delta = match frame.v120 {
+            Some((h, v)) => pick(h as f64, v as f64) / 120.0,
+            None => {
+                if frame.source == Some(AxisSource::Finger) && (frame.stop.0 || frame.stop.1) {
+                    self.wheel_accum = 0.0;
+                }
+                pick(frame.axis.0, frame.axis.1) / CONTINUOUS_PER_NOTCH
+            }
+        };
+        self.wheel_accum += delta;
+        let notches = self.wheel_accum.trunc();
+        self.wheel_accum -= notches;
+        if notches == 0.0 {
+            return true;
+        }
+        // Scrolling up (negative) grows.
+        let notches = -(notches as i32);
+
+        let geoms = self.panel_geometry();
+        let target = self
+            .pointer_locked
+            .then(|| self.aimed_panel(&geoms))
+            .flatten()
+            .or_else(|| self.focused.clone());
+        let Some(window) = target else {
+            return true;
+        };
+        let (mut w, mut h) = self.panel_factor(&window);
+        match dim {
+            Dim::Width => w = stepped(w, notches),
+            Dim::Height => h = stepped(h, notches),
+        }
+        if (w, h) == self.panel_factor(&window) {
+            return true;
+        }
+        tracing::debug!(id = ?self.window_id(&window), w, h, "panel size");
+        if (w, h) == (1.0, 1.0) {
+            self.panel_factors.remove(&window);
+        } else {
+            self.panel_factors.insert(window.clone(), (w, h));
+        }
+        self.apply_window_size(&window);
+        self.scene_dirty = true;
+        true
+    }
+
+    /// Start showing an oversized window at the usable area before flying into 2D.
+    /// Returns true if `enter_2d` must wait (`fill_ready` finishes it).
+    pub fn begin_fill_2d(&mut self, window: &Window) -> bool {
+        if self.fits_screen(window) || self.fill_2d.as_ref() == Some(window) {
+            return false;
+        }
+        self.fill_2d = Some(window.clone());
+        self.pending_fill = Some((window.clone(), Instant::now()));
+        self.apply_window_size(window);
+        tracing::debug!("resizing to the screen before 2D");
+        true
+    }
+
+    /// Called every tick: the window waiting for its full-screen size, once it has it in
+    /// the layout (or the wait timed out), so the fly-in can start.
+    pub fn fill_ready(&mut self) -> Option<Window> {
+        let (window, since) = self.pending_fill.clone()?;
+        if !self.panels.contains(&window) {
+            self.pending_fill = None;
+            self.fill_2d = None;
+            return None;
+        }
+        let area = self.usable_area()?;
+        let laid_out = self
+            .layout_cache
+            .iter()
+            .any(|(w, g)| w == &window && g.size_px == (area.size.w, area.size.h));
+        if laid_out || since.elapsed() > FILL_TIMEOUT {
+            if !laid_out {
+                tracing::warn!("window didn't take the screen size; entering 2D anyway");
+            }
+            self.pending_fill = None;
+            return Some(window);
+        }
+        None
+    }
+
+    /// Leaving 2D: give a window shown full-screen its own size back.
+    pub fn end_fill_2d(&mut self) {
+        if let Some(window) = self.fill_2d.take() {
+            self.apply_window_size(&window);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_snap_and_clamp() {
+        assert_eq!(stepped(1.0, 1), 1.1);
+        assert_eq!(stepped(1.0, -3), 0.7);
+        assert_eq!(stepped(1.03, 0), 1.0);
+        assert_eq!(stepped(0.3, -5), MIN_FACTOR);
+        assert_eq!(stepped(2.9, 4), MAX_FACTOR);
+    }
+
+    #[test]
+    fn scaled_rounds_and_stays_positive() {
+        let area = Size::from((1920, 1050));
+        assert_eq!(scaled(area, (1.0, 1.0)), area);
+        assert_eq!(scaled(area, (1.5, 0.5)), Size::from((2880, 525)));
+        assert_eq!(scaled(Size::from((0, 0)), (0.2, 0.2)), Size::from((1, 1)));
+    }
+
+    #[test]
+    fn small_windows_center_big_ones_anchor() {
+        let area = Rectangle::new((0, 30).into(), (1920, 1050).into());
+        assert_eq!(centered(area, (960, 525).into()), Point::from((480, 292)));
+        assert_eq!(centered(area, (2400, 525).into()), Point::from((0, 292)));
+        assert_eq!(centered(area, area.size), Point::from((0, 30)));
+    }
+}

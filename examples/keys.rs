@@ -8,7 +8,8 @@
 //!
 //! Steps: `mod+...+key` taps a combo (`mod+key~MS` holds the mods MS after the tap), `key:MS` holds a key for MS milliseconds,
 //! `sleep:MS` waits, `move:X,Y` moves the pointer to output pixel X,Y (absolute),
-//! `click:X,Y` moves there and left-clicks. Modifiers: shift, ctrl, alt, super.
+//! `click:X,Y` moves there and left-clicks, `mods+wheel:N` scrolls N wheel notches
+//! (negative = up) with the modifiers held. Modifiers: shift, ctrl, alt, super.
 
 use std::{io::Write, os::fd::AsFd, time::Instant};
 
@@ -93,6 +94,32 @@ fn main() {
                 p.frame();
                 p.button(time + 50, BTN_LEFT, wl_pointer::ButtonState::Released);
                 p.frame();
+            }
+        } else if let Some((combo, n)) = step.split_once("wheel:") {
+            let p = pointer
+                .as_ref()
+                .expect("host has no zwlr_virtual_pointer_manager_v1");
+            let notches: i32 = n.parse().expect("wheel:N");
+            let mods: Vec<u32> = combo
+                .split('+')
+                .filter(|m| !m.is_empty())
+                .map(key_code)
+                .collect();
+            for &m in &mods {
+                kb.key(m, true);
+            }
+            queue.roundtrip(&mut App).expect("roundtrip");
+            for _ in 0..notches.abs() {
+                let time = kb.start.elapsed().as_millis() as u32;
+                let sign = notches.signum();
+                p.axis_source(wl_pointer::AxisSource::Wheel);
+                p.axis_discrete(time, wl_pointer::Axis::VerticalScroll, 15.0 * sign as f64, sign);
+                p.frame();
+                queue.roundtrip(&mut App).expect("roundtrip");
+                sleep("80");
+            }
+            for &m in mods.iter().rev() {
+                kb.key(m, false);
             }
         } else if let Some((name, ms)) = step.split_once(':') {
             let code = key_code(name);
