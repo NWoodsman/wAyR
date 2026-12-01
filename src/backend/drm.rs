@@ -70,7 +70,7 @@ use smithay::{
 use super::{Backend, frame};
 use crate::{
     cursor::CursorRenderElement,
-    render::{Outline, PanelDraw, Panorama, ScenePass, SceneRenderer},
+    render::{Outline, PanelDraw, Panorama, ScenePass, SceneRenderer, ShadowDraw},
     scene::ViewMode,
     state::WayrState,
 };
@@ -577,7 +577,8 @@ pub struct SceneElement {
     splat: Option<crate::splat::SplatDraw>,
     panels: Vec<PanelDraw>,
     popups: Vec<PanelDraw>,
-    shadows: Vec<glam::Mat4>,
+    shadows: Vec<ShadowDraw>,
+    occlude: bool,
     outlines: Vec<Outline>,
     reticle: bool,
     hot_corner: Option<f32>,
@@ -625,6 +626,7 @@ impl RenderElement<GlesRenderer> for SceneElement {
             projection: self.projection,
             sky: self.sky,
             splat: self.splat.as_ref(),
+            occlude: self.occlude,
             panels: &self.panels,
             popups: &self.popups,
             shadows: &self.shadows,
@@ -753,6 +755,7 @@ fn render(state: &mut WayrState) {
             panels,
             popups,
             shadows: inputs.shadows,
+            occlude: inputs.occlude,
             outlines: inputs.outlines,
             reticle: inputs.reticle,
             hot_corner: inputs.hot_corner,

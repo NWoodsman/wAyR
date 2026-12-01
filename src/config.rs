@@ -113,6 +113,9 @@ pub struct SplatConfig {
     pub scale: f32,
     /// Also draw the panorama behind the splats (else black).
     pub backdrop: bool,
+    /// Splats nearer than a panel hide it (the Insert-mode panel stays clear); else
+    /// splats are a background behind every panel.
+    pub occlude_panels: bool,
 }
 
 impl Default for SplatConfig {
@@ -125,6 +128,7 @@ impl Default for SplatConfig {
             yaw: 0.0,
             scale: 1.0,
             backdrop: false,
+            occlude_panels: true,
         }
     }
 }

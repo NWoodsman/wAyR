@@ -1021,6 +1021,7 @@ fn render_scene(
             projection: camera.projection(aspect),
             sky: inputs.sky,
             splat: inputs.splat.as_ref(),
+            occlude: inputs.occlude,
             panels,
             popups,
             shadows: &inputs.shadows,

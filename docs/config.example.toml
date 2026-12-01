@@ -28,6 +28,7 @@ position = [0.0, 1.2, -1.2]
 yaw = 0.0
 scale = 0.3
 backdrop = false               # also draw the panorama behind the splats
+occlude_panels = true          # nearer splats hide panels (Insert mode keeps its panel clear)
 
 [panels]
 height_m = 0.9           # height of a window panel; its width follows the screen

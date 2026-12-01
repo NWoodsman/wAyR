@@ -91,7 +91,8 @@ impl SplatRenderer {
     }
 
     /// Draw into the bound framebuffer. Expects blending on (ONE, ONE_MINUS_SRC_ALPHA)
-    /// and depth testing off.
+    /// and depth writes off. Each splat sits at its center's depth, so with depth testing
+    /// on it is drawn whole or not at all against the panels.
     pub unsafe fn draw(
         &mut self,
         gl: &glow::Context,
@@ -128,15 +129,22 @@ impl SplatRenderer {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, self.data);
             gl.bind_vertex_array(Some(self.vao));
-            let timing = self.timer.as_mut().is_some_and(|t| t.begin(gl, self.count));
             gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, self.count);
-            if timing {
-                gl.end_query(TIME_ELAPSED_EXT);
-            }
             gl.bind_vertex_array(None);
             gl.bind_texture(glow::TEXTURE_2D, None);
         }
         Ok(())
+    }
+
+    /// Start timing the frame's splat work (one or two `draw`s; with panel occlusion
+    /// the panels drawn between them count too). Returns whether `end_timing` is due.
+    pub unsafe fn begin_timing(&mut self, gl: &glow::Context) -> bool {
+        let count = self.count;
+        self.timer.as_mut().is_some_and(|t| unsafe { t.begin(gl, count) })
+    }
+
+    pub unsafe fn end_timing(&mut self, gl: &glow::Context) {
+        unsafe { gl.end_query(TIME_ELAPSED_EXT) };
     }
 
     unsafe fn upload_cloud(&mut self, gl: &glow::Context, cloud: &Arc<SplatCloud>) -> Result<()> {
@@ -316,7 +324,10 @@ void main() {
     v_pos = a_corner;
     vec2 center = clip.xy / clip.w;
     vec2 offset = (a_corner.x * major + a_corner.y * minor) * 2.0 / u_viewport;
-    gl_Position = vec4(center + offset, 0.0, 1.0);
+    // The center's depth for the whole quad, kept inside the clip volume: nearer than
+    // the near plane counts as nearest, beyond the far plane as farthest (still drawn).
+    float depth = clamp(clip.z / clip.w, -1.0, 0.99999);
+    gl_Position = vec4(center + offset, depth, 1.0);
 }
 "#;
 

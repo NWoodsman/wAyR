@@ -35,7 +35,7 @@ use smithay::{
 
 use crate::{
     cursor::{Cursor, CursorRenderElement},
-    render::{Outline, PanelDraw, SceneRenderer},
+    render::{Outline, PanelDraw, SceneRenderer, ShadowDraw},
     scene::{self, InputMode, PanelGeom, ViewMode},
     state::{PopupGeom, WayrState},
 };
@@ -112,10 +112,14 @@ pub fn overlay_elements(
 /// Everything the 3D pass needs from `WayrState` (camera excluded).
 pub struct SceneInputs {
     pub geoms: Vec<(Window, PanelGeom)>,
-    /// Popups of all panels, floating in front of them.
-    pub popups: Vec<PopupGeom>,
-    /// Unit-quad models of the popups' shadows.
-    pub shadows: Vec<glam::Mat4>,
+    /// Popups of all panels, floating in front of them, and whether they're clear.
+    pub popups: Vec<(PopupGeom, bool)>,
+    /// The popups' shadows.
+    pub shadows: Vec<ShadowDraw>,
+    /// The panel splats never hide: the focused one in Insert mode.
+    pub clear: Option<Window>,
+    /// Splats may hide panels (`[environment.splat] occlude_panels`).
+    pub occlude: bool,
     pub outlines: Vec<Outline>,
     pub reticle: bool,
     /// The hot corner's size in output pixels, while it's lit.
@@ -169,7 +173,11 @@ impl SceneInputs {
         );
         let mut popups = Vec::new();
         let mut shadows = Vec::new();
+        let clear = (state.input_mode == InputMode::Insert)
+            .then(|| state.focused.clone())
+            .flatten();
         for (window, panel) in &geoms {
+            let is_clear = clear.as_ref() == Some(window);
             for popup in state.popup_geometry(window, panel) {
                 let pad = scene::SHADOW_PAD_PX;
                 let (ox, oy) = scene::SHADOW_OFFSET_PX;
@@ -178,8 +186,11 @@ impl SceneInputs {
                 let size = (w + 2.0 * pad, h + 2.0 * pad);
                 let pose = panel.sub_pose((x - pad + ox, y - pad + oy), size, scene::SHADOW_LIFT_M);
                 let ppm = panel.ppm();
-                shadows.push(pose.model((size.0 / ppm, size.1 / ppm)));
-                popups.push(popup);
+                shadows.push(ShadowDraw {
+                    model: pose.model((size.0 / ppm, size.1 / ppm)),
+                    clear: is_clear,
+                });
+                popups.push((popup, is_clear));
             }
         }
         let splat_config = state.config.splat();
@@ -189,6 +200,8 @@ impl SceneInputs {
         Self {
             sky: splat.is_none() || splat_config.backdrop,
             splat,
+            clear,
+            occlude: splat_config.occlude_panels,
             geoms,
             popups,
             shadows,
@@ -216,7 +229,8 @@ pub fn build_quads(
                     cache: &mut TextureCache,
                     surface: &WlSurface,
                     surface_origin: Point<i32, Logical>,
-                    geom: &PanelGeom| {
+                    geom: &PanelGeom,
+                    clear: bool| {
         let bbox = Rectangle::new(geom.origin_px.into(), geom.size_px.into());
         let tex = composite_tree(
             renderer,
@@ -234,6 +248,7 @@ pub fn build_quads(
             opaque: false,
             model: geom.model(),
             mipmapped: true,
+            clear,
         })
     };
 
@@ -242,19 +257,21 @@ pub fn build_quads(
         .iter()
         .filter_map(|(window, geom)| {
             let surface = window.toplevel()?.wl_surface().clone();
-            quad(renderer, cache, &surface, (0, 0).into(), geom)
+            let clear = inputs.clear.as_ref() == Some(window);
+            quad(renderer, cache, &surface, (0, 0).into(), geom, clear)
         })
         .collect();
     let popups = inputs
         .popups
         .iter()
-        .filter_map(|p| {
+        .filter_map(|(p, clear)| {
             quad(
                 renderer,
                 cache,
                 p.popup.wl_surface(),
                 p.surface_origin,
                 &p.geom,
+                *clear,
             )
         })
         .collect();

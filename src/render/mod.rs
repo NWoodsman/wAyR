@@ -33,6 +33,15 @@ pub struct PanelDraw {
     pub model: Mat4,
     /// Has a full mip chain (our composited textures); sample with trilinear filtering.
     pub mipmapped: bool,
+    /// Never hidden by splats (the Insert-mode panel and its popups).
+    pub clear: bool,
+}
+
+/// A popup's shadow: unit quad -> world, on its panel under the popup.
+pub struct ShadowDraw {
+    pub model: Mat4,
+    /// Belongs to a clear panel's popup (see `PanelDraw::clear`).
+    pub clear: bool,
 }
 
 /// Inputs for one scene frame.
@@ -45,18 +54,40 @@ pub struct ScenePass<'a> {
     pub projection: Mat4,
     /// Draw the panorama (else the background starts black).
     pub sky: bool,
-    /// Gaussian splat environment, drawn over the panorama and under everything else.
+    /// Gaussian splat environment, drawn over the panorama.
     pub splat: Option<&'a crate::splat::SplatDraw>,
+    /// Splats nearer than a panel hide it (except clear panels); else splats are
+    /// background and every panel draws over them.
+    pub occlude: bool,
     pub panels: &'a [PanelDraw],
     /// Popups floating in front of panels (drawn after panels and shadows).
     pub popups: &'a [PanelDraw],
-    /// Unit-quad models of popup shadows (on their panel, under the popup).
-    pub shadows: &'a [Mat4],
+    /// Popup shadows (on their panel, under the popup).
+    pub shadows: &'a [ShadowDraw],
     pub outlines: &'a [Outline],
     /// Draw the center crosshair.
     pub reticle: bool,
     /// Highlight the Insert-mode hot corner (size in px), when the pointer is in it.
     pub hot_corner: Option<f32>,
+}
+
+/// Which quads a panel pass draws.
+#[derive(Clone, Copy)]
+enum Filter {
+    All,
+    /// Those splats may hide.
+    Occludable,
+    Clear,
+}
+
+impl Filter {
+    fn keeps(self, clear: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Occludable => !clear,
+            Self::Clear => clear,
+        }
+    }
 }
 
 /// A constant-pixel-width border around a world-space quad.
@@ -219,6 +250,7 @@ impl SceneRenderer {
             projection,
             sky,
             splat,
+            occlude,
             panels,
             popups,
             shadows,
@@ -256,51 +288,71 @@ impl SceneRenderer {
             }
         }
 
-        // Splats are background for now: no depth, so panels always draw over them.
-        if let Some(splat) = splat {
-            let gl = &self.gl;
-            unsafe {
-                gl.enable(glow::BLEND);
-                gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-                gl.depth_mask(false);
-                let drawn = self.splats.draw(gl, splat, view, projection, size);
-                gl.depth_mask(true);
-                if let Err(err) = drawn {
-                    tracing::error!(?err, "splat pass failed");
-                }
-            }
-        }
-
-        let gl = &self.gl;
+        // Splats and panels. With occlusion, per pixel: splats behind the nearest panel,
+        // the panels, then splats in front of them (all splats are sorted far to near).
+        // A depth-only pass of the panels first tells the two splat passes apart; the
+        // panels are then drawn at exactly those depths (LEQUAL). Clear panels go last,
+        // over the near splats. Without occlusion, splats are a background.
+        let any_panels = !panels.is_empty() || !popups.is_empty();
+        let occluding = occlude && splat.is_some();
+        let timing = splat.is_some() && unsafe { self.splats.begin_timing(&self.gl) };
         unsafe {
-            // Panels: depth-tested, premultiplied alpha.
-            gl.enable(glow::DEPTH_TEST);
-            gl.depth_func(glow::LESS);
+            let gl = &self.gl;
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-            gl.bind_vertex_array(Some(self.quad_vao));
+        }
+        let view_proj = projection * view;
+        let prepass = occluding && any_panels;
+        if prepass {
+            unsafe {
+                let gl = &self.gl;
+                gl.enable(glow::DEPTH_TEST);
+                gl.depth_func(glow::LESS);
+                gl.depth_mask(true);
+                gl.color_mask(false, false, false, false);
+                self.draw_quads(panels, view, view_proj, Filter::All);
+                self.draw_quads(popups, view, view_proj, Filter::All);
+                self.gl.color_mask(true, true, true, true);
+            }
+        }
+        if let Some(splat) = splat
+            && (prepass || !occluding)
+        {
+            unsafe {
+                if prepass {
+                    // Behind the nearest panel only.
+                    self.gl.depth_func(glow::GREATER);
+                } else {
+                    self.gl.disable(glow::DEPTH_TEST);
+                }
+                self.draw_splats(splat, view, projection, size);
+            }
         }
 
-        let view_proj = projection * view;
         unsafe {
-            self.draw_quads(panels, view, view_proj);
+            let gl = &self.gl;
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(if prepass { glow::LEQUAL } else { glow::LESS });
+            gl.depth_mask(true);
+            self.draw_panel_layer(panels, popups, shadows, view, view_proj, Filter::Occludable);
+        }
 
-            // Popup shadows sit just above their panel; no depth writes so they never hide
-            // anything, only darken.
-            if !shadows.is_empty() {
-                let gl = &self.gl;
-                gl.depth_mask(false);
-                gl.use_program(Some(self.programs.shadow));
-                gl.bind_vertex_array(Some(self.quad_vao));
-                set_f32(gl, self.programs.shadow, "u_y_inverted", 0.0);
-                for model in shadows {
-                    set_mat4(gl, self.programs.shadow, "u_mvp", &(view_proj * *model));
-                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-                }
-                gl.depth_mask(true);
+        if occluding && let Some(splat) = splat {
+            unsafe {
+                // In front of the panels, and everything where there's no panel.
+                self.gl.depth_func(glow::LESS);
+                self.draw_splats(splat, view, projection, size);
             }
+        }
+        if timing {
+            unsafe { self.splats.end_timing(&self.gl) };
+        }
 
-            self.draw_quads(popups, view, view_proj);
+        unsafe {
+            let gl = &self.gl;
+            gl.depth_func(if prepass { glow::LEQUAL } else { glow::LESS });
+            gl.depth_mask(true);
+            self.draw_panel_layer(panels, popups, shadows, view, view_proj, Filter::Clear);
         }
 
         // Borders: depth-tested against panels (nearer panels hide them), no depth writes.
@@ -375,9 +427,63 @@ impl SceneRenderer {
         Ok(())
     }
 
+    /// One splat pass (depth test as set by the caller, no depth writes).
+    unsafe fn draw_splats(
+        &mut self,
+        splat: &crate::splat::SplatDraw,
+        view: Mat4,
+        projection: Mat4,
+        size: (i32, i32),
+    ) {
+        let gl = &self.gl;
+        unsafe {
+            gl.depth_mask(false);
+            let drawn = self.splats.draw(gl, splat, view, projection, size);
+            gl.depth_mask(true);
+            if let Err(err) = drawn {
+                tracing::error!(?err, "splat pass failed");
+            }
+        }
+    }
+
+    /// Panels, then popup shadows (no depth writes: they only darken), then popups.
+    unsafe fn draw_panel_layer(
+        &mut self,
+        panels: &[PanelDraw],
+        popups: &[PanelDraw],
+        shadows: &[ShadowDraw],
+        view: Mat4,
+        view_proj: Mat4,
+        filter: Filter,
+    ) {
+        unsafe {
+            self.draw_quads(panels, view, view_proj, filter);
+            let gl = &self.gl;
+            let mut shadows = shadows.iter().filter(|s| filter.keeps(s.clear)).peekable();
+            if shadows.peek().is_some() {
+                gl.depth_mask(false);
+                gl.use_program(Some(self.programs.shadow));
+                gl.bind_vertex_array(Some(self.quad_vao));
+                set_f32(gl, self.programs.shadow, "u_y_inverted", 0.0);
+                for shadow in shadows {
+                    set_mat4(gl, self.programs.shadow, "u_mvp", &(view_proj * shadow.model));
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                }
+                gl.depth_mask(true);
+            }
+            self.draw_quads(popups, view, view_proj, filter);
+        }
+    }
+
     /// Textured quads, far to near so translucent pixels blend over what's behind them.
-    unsafe fn draw_quads(&mut self, quads: &[PanelDraw], view: Mat4, view_proj: Mat4) {
-        let mut order: Vec<&PanelDraw> = quads.iter().collect();
+    unsafe fn draw_quads(
+        &mut self,
+        quads: &[PanelDraw],
+        view: Mat4,
+        view_proj: Mat4,
+        filter: Filter,
+    ) {
+        let mut order: Vec<&PanelDraw> = quads.iter().filter(|q| filter.keeps(q.clear)).collect();
         order.sort_by(|a, b| {
             let da = (view * a.model.w_axis).z;
             let db = (view * b.model.w_axis).z;
