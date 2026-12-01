@@ -1,6 +1,8 @@
 /target
 /result*
 .direnv/
+# Large reference assets (splat scenes etc.), kept out of git.
+/ref/
 
 
 # Added by cargo

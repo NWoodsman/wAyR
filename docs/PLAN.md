@@ -414,3 +414,16 @@ M8 can move earlier if nested mouselook (M2) proves too awkward.
 
 ## 7. Open questions
 - None blocking. Revisit after M5 (2D handoff feel) and M8 (real scanout behavior).
+
+## 8. Future: scene distribution and licensing
+- Splat scenes are large (hundreds of MB) and stay **out of the git repo**: `nix develop`
+  copies tracked files into the Nix store, and Git LFS bandwidth is metered on GitHub.
+- Host redistributable scenes as **GitHub Release assets**; `scripts/fetch-scenes.sh`
+  downloads them into `~/splats/` and verifies SHA-256 checksums.
+- `CREDITS.md` lists each scene's author, source URL, license (and license URL), and any
+  changes made (conversion, cropping, reorientation), as CC BY 4.0 requires. Keep the
+  original `license.txt` beside each scene.
+- First candidate: "Lego T-rex" by Olli Huttunen (https://superspl.at/scene/a39abad1),
+  CC BY 4.0. The Mip-NeRF 360 / Deep Blending mirrors used in testing have unclear
+  redistribution terms; don't ship them without checking.
+- Local reference assets live in `ref/` (git-ignored).
