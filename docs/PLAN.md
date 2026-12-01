@@ -208,6 +208,11 @@ which waypipe forwards.
   focused) panel along the line from the camera through it, 10% of its distance per notch
   (0.3–50 m), keeping its orientation; scrolling up pulls it closer. Tile and row panels
   are placed by their layout and ignore it.
+- **Carry (free layout only):** `Ctrl+left drag` in Navigate grabs the panel under the
+  reticle. While held, the grabbed point stays on the center ray at its grab distance and
+  the panel faces the camera square-on (normal along the ray, no roll), so mouselook and
+  movement carry it; no tween, and its border follows. Releasing leaves it there. Escape,
+  Insert, 2D or a layout switch ends the drag.
 - **Rebinding a rostrum** (`Ctrl+Shift+N`) moves its anchor to the current camera pose, and
   its panels tween along with it.
 - **Tweens:** time-based, with lerp for positions, slerp for rotations, and easing

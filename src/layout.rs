@@ -35,6 +35,16 @@ pub enum Placement {
     Tile(Tile),
 }
 
+/// A free panel being carried with `Ctrl+left drag` (Navigate).
+#[derive(Debug, Clone)]
+pub struct Drag {
+    window: Window,
+    /// Distance from the camera to the grabbed point, along the center ray.
+    distance: f32,
+    /// The grabbed point in panel-local meters from its center (+x right, +y up).
+    grab: Vec2,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Tween {
     from: Pose,
@@ -67,6 +77,55 @@ impl WayrState {
         self.scene_dirty = true;
     }
 
+    /// `Ctrl+left press` in Navigate: grab the free panel under the reticle. It then
+    /// follows the view (see `drag_pose`) until `end_drag`. Returns false if there's
+    /// nothing to grab, so the click acts as a plain click.
+    pub fn start_drag(&mut self) -> bool {
+        let ray = self.camera.ray_through(Vec2::ZERO, self.aspect());
+        let hit = self
+            .panel_geometry()
+            .into_iter()
+            .filter_map(|(w, g)| g.hit(&ray).map(|(t, uv)| (w, g, t, uv)))
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((window, g, distance, uv)) = hit else {
+            return false;
+        };
+        let kind = self.rostrums.layout(self.rostrum_of(&window));
+        if kind != LayoutKind::Free {
+            tracing::debug!(?kind, "dragging needs the free layout");
+            return false;
+        }
+        tracing::debug!(id = ?self.window_id(&window), distance, "drag start");
+        self.drag = Some(Drag {
+            window: window.clone(),
+            distance,
+            grab: Vec2::new(uv.x * g.size_m.0, uv.y * g.size_m.1),
+        });
+        self.focus_window(Some(&window));
+        self.scene_dirty = true;
+        true
+    }
+
+    /// Left button released: the panel stays where it is (its free placement).
+    pub fn end_drag(&mut self) {
+        if let Some(drag) = self.drag.take() {
+            tracing::debug!(id = ?self.window_id(&drag.window), "drag end");
+            self.scene_dirty = true;
+        }
+    }
+
+    /// Where a dragged panel goes this frame: the grabbed point stays on the center ray
+    /// at its distance, and the panel faces the camera square-on (its normal along the
+    /// ray, no roll).
+    fn drag_pose(&self, drag: &Drag) -> Pose {
+        let rotation = self.camera.rotation();
+        let point = self.camera.position + rotation * Vec3::NEG_Z * drag.distance;
+        Pose {
+            position: point - rotation * Vec3::new(drag.grab.x, drag.grab.y, 0.0),
+            rotation,
+        }
+    }
+
     /// Recompute every panel's pose; stores the result for `panel_geometry()`.
     pub fn update_layout(&mut self) {
         let Some(output) = self.usable_area() else {
@@ -84,6 +143,17 @@ impl WayrState {
         let ray = self.camera.ray_through(Vec2::ZERO, self.aspect());
         let look = self.camera.rotation();
         let now = Instant::now();
+        // A drag ends if Navigate does (Escape, Insert, 2D) or its panel can't move.
+        if let Some(drag) = &self.drag {
+            let alive = self.panels.contains(&drag.window)
+                && self.view == crate::scene::ViewMode::Space3D
+                && self.input_mode == crate::scene::InputMode::Navigate
+                && self.pointer_locked
+                && self.rostrums.layout(self.rostrum_of(&drag.window)) == LayoutKind::Free;
+            if !alive {
+                self.end_drag();
+            }
+        }
 
         self.apply_rules();
         let mut out: Vec<(Window, PanelGeom)> = Vec::with_capacity(self.panels.len());
@@ -138,7 +208,17 @@ impl WayrState {
             };
 
             for (i, ((window, bbox), size_m)) in windows.into_iter().zip(sizes).enumerate() {
+                let dragged = self
+                    .drag
+                    .as_ref()
+                    .filter(|d| d.window == window && kind == LayoutKind::Free)
+                    .map(|d| self.drag_pose(d));
                 let target = match kind {
+                    LayoutKind::Free if dragged.is_some() => {
+                        let p = dragged.unwrap();
+                        self.placements.insert(window.clone(), Placement::Free(p));
+                        p
+                    }
                     LayoutKind::Free => match self.placements.get(&window) {
                         Some(Placement::Free(p)) => *p,
                         _ => {
@@ -155,7 +235,15 @@ impl WayrState {
                     },
                     _ => targets[i],
                 };
-                let pose = self.animate(&window, target, shown.get(&window), now);
+                let pose = if dragged.is_some() {
+                    // Held in hand: no tween lag (it would trail the view).
+                    self.targets.insert(window.clone(), target);
+                    self.tweens.remove(&window);
+                    self.scene_dirty = true;
+                    target
+                } else {
+                    self.animate(&window, target, shown.get(&window), now)
+                };
                 out.push((
                     window,
                     PanelGeom {

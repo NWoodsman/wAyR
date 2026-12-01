@@ -9,7 +9,9 @@
 //! Steps: `mod+...+key` taps a combo (`mod+key~MS` holds the mods MS after the tap), `key:MS` holds a key for MS milliseconds,
 //! `sleep:MS` waits, `move:X,Y` moves the pointer to output pixel X,Y (absolute),
 //! `click:X,Y` moves there and left-clicks, `mods+wheel:N` scrolls N wheel notches
-//! (negative = up) with the modifiers held. Modifiers: shift, ctrl, alt, super.
+//! (negative = up) with the modifiers held, `mods+drag:DX,DY` holds the modifiers and the
+//! left button while moving DX,DY (relative, in small steps). Modifiers: shift, ctrl, alt,
+//! super.
 
 use std::{io::Write, os::fd::AsFd, time::Instant};
 
@@ -94,6 +96,42 @@ fn main() {
                 p.frame();
                 p.button(time + 50, BTN_LEFT, wl_pointer::ButtonState::Released);
                 p.frame();
+            }
+        } else if let Some((combo, delta)) = step.split_once("drag:") {
+            let p = pointer
+                .as_ref()
+                .expect("host has no zwlr_virtual_pointer_manager_v1");
+            let (dx, dy) = delta.split_once(',').expect("drag:DX,DY");
+            let (dx, dy): (f64, f64) = (dx.parse().expect("DX"), dy.parse().expect("DY"));
+            let mods: Vec<u32> = combo
+                .split('+')
+                .filter(|m| !m.is_empty())
+                .map(key_code)
+                .collect();
+            for &m in &mods {
+                kb.key(m, true);
+            }
+            queue.roundtrip(&mut App).expect("roundtrip");
+            const BTN_LEFT: u32 = 0x110;
+            let time = kb.start.elapsed().as_millis() as u32;
+            p.button(time, BTN_LEFT, wl_pointer::ButtonState::Pressed);
+            p.frame();
+            queue.roundtrip(&mut App).expect("roundtrip");
+            const STEPS: u32 = 30;
+            for _ in 0..STEPS {
+                sleep("16");
+                let time = kb.start.elapsed().as_millis() as u32;
+                p.motion(time, dx / STEPS as f64, dy / STEPS as f64);
+                p.frame();
+                queue.roundtrip(&mut App).expect("roundtrip");
+            }
+            sleep("100");
+            let time = kb.start.elapsed().as_millis() as u32;
+            p.button(time, BTN_LEFT, wl_pointer::ButtonState::Released);
+            p.frame();
+            queue.roundtrip(&mut App).expect("roundtrip");
+            for &m in mods.iter().rev() {
+                kb.key(m, false);
             }
         } else if let Some((combo, n)) = step.split_once("wheel:") {
             let p = pointer

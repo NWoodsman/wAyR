@@ -93,6 +93,8 @@ pub struct WayrState {
     pub pending_fill: Option<(Window, Instant)>,
     /// Fractional wheel notches not yet applied to a panel size.
     pub wheel_accum: f64,
+    /// The free panel being carried with Ctrl+left drag.
+    pub drag: Option<crate::layout::Drag>,
     /// Panels outside the view: suspended, left the output, watchdog-only frame callbacks.
     pub hidden: HashSet<Window>,
     pub last_watchdog_ms: u32,
@@ -212,6 +214,7 @@ impl WayrState {
             fill_2d: None,
             pending_fill: None,
             wheel_accum: 0.0,
+            drag: None,
             hidden: HashSet::new(),
             last_watchdog_ms: 0,
             input_mode: InputMode::Navigate,

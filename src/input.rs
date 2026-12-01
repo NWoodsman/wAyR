@@ -528,15 +528,23 @@ impl WayrState {
     pub fn handle_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
         match (self.view, self.input_mode) {
             (ViewMode::Space3D, InputMode::Navigate) => {
+                if button == BTN_LEFT && button_state == ButtonState::Released {
+                    self.end_drag();
+                    return;
+                }
                 if button != BTN_LEFT || button_state != ButtonState::Pressed {
                     return;
                 }
+                let ctrl = self
+                    .seat
+                    .get_keyboard()
+                    .is_some_and(|k| k.modifier_state().ctrl);
                 if !self.pointer_locked {
                     // First click (re)captures the pointer and the keyboard.
                     self.pointer_lock_wanted = true;
                     self.set_pointer_lock(true);
                     self.sync_host_grab();
-                } else {
+                } else if !(ctrl && self.start_drag()) {
                     let geoms = self.panel_geometry();
                     if let Some(window) = self.aimed_panel(&geoms) {
                         self.focus_window(Some(&window));
