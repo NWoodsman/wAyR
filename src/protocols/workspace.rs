@@ -1,6 +1,6 @@
 //! ext-workspace-v1: rostrums as workspaces (Waybar's `ext/workspaces`). One group on the
-//! output; one workspace per bound rostrum, named by its number (key 0 = "10"); the
-//! current rostrum is active. Activating a workspace flies there (leaving 2D first).
+//! output; one workspace per bound rostrum, named by its number and layout ("2 tile",
+//! key 0 = "10", renamed on Ctrl+L or a config reload); the current rostrum is active. Activating a workspace flies there (leaving 2D first).
 
 use smithay::reexports::{
     wayland_protocols::ext::workspace::v1::server::{
@@ -15,7 +15,7 @@ use smithay::reexports::{
 
 use crate::{
     rostrum::{SLOTS, slot_name},
-    scene::ViewMode,
+    scene::{ViewMode, layout::LayoutKind},
     state::WayrState,
 };
 
@@ -26,6 +26,8 @@ struct Bound {
     manager: ExtWorkspaceManagerV1,
     group: ExtWorkspaceGroupHandleV1,
     workspaces: [Option<ExtWorkspaceHandleV1>; SLOTS],
+    /// The layout each workspace's name last showed.
+    layouts: [Option<LayoutKind>; SLOTS],
     active: Option<usize>,
     /// Set by `activate`, applied on `commit`.
     pending: Option<usize>,
@@ -44,16 +46,27 @@ impl WorkspaceState {
 }
 
 impl WayrState {
-    /// Send newly bound rostrums and active-state changes. Called once per loop iteration.
+    /// Send newly bound rostrums, layout renames and active-state changes. Called once
+    /// per loop iteration.
     pub fn refresh_workspaces(&mut self) {
         let dh = self.display_handle.clone();
         let current = self.rostrums.current;
         let bound_slots: Vec<bool> = (0..SLOTS).map(|s| self.rostrums.get(s).is_some()).collect();
+        let layouts: Vec<LayoutKind> = (0..SLOTS).map(|s| self.rostrums.layout(s)).collect();
         for b in &mut self.workspaces.bound {
             let mut changed = false;
             for (slot, &is_bound) in bound_slots.iter().enumerate() {
                 if is_bound && b.workspaces[slot].is_none() {
-                    b.workspaces[slot] = create_workspace(&dh, b, slot, slot == current);
+                    b.workspaces[slot] =
+                        create_workspace(&dh, b, slot, slot == current, layouts[slot]);
+                    b.layouts[slot] = Some(layouts[slot]);
+                    changed = true;
+                }
+                if let Some(ws) = &b.workspaces[slot]
+                    && b.layouts[slot] != Some(layouts[slot])
+                {
+                    ws.name(workspace_name(slot, layouts[slot]));
+                    b.layouts[slot] = Some(layouts[slot]);
                     changed = true;
                 }
             }
@@ -98,20 +111,25 @@ fn state_bits(active: bool) -> ext_workspace_handle_v1::State {
     }
 }
 
+/// The name Waybar shows (`{name}`): the rostrum's number and its layout.
+fn workspace_name(slot: usize, layout: LayoutKind) -> String {
+    format!("{} {}", slot_name(slot), layout.name())
+}
+
 fn create_workspace(
     dh: &DisplayHandle,
     b: &Bound,
     slot: usize,
     active: bool,
+    layout: LayoutKind,
 ) -> Option<ExtWorkspaceHandleV1> {
     let client = b.manager.client()?;
     let ws = client
         .create_resource::<ExtWorkspaceHandleV1, _, WayrState>(dh, b.manager.version(), slot)
         .ok()?;
     b.manager.workspace(&ws);
-    let name = slot_name(slot).to_string();
-    ws.id(format!("rostrum-{name}"));
-    ws.name(name);
+    ws.id(format!("rostrum-{}", slot_name(slot)));
+    ws.name(workspace_name(slot, layout));
     ws.coordinates((slot as u32).to_ne_bytes().to_vec());
     ws.capabilities(ext_workspace_handle_v1::WorkspaceCapabilities::Activate);
     ws.state(state_bits(active));
@@ -146,6 +164,7 @@ impl GlobalDispatch<ExtWorkspaceManagerV1, ()> for WayrState {
             manager,
             group,
             workspaces: Default::default(),
+            layouts: [None; SLOTS],
             active: None,
             pending: None,
         });

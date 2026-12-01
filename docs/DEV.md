@@ -129,7 +129,9 @@ take screenshots. Screenshots also wait for a repaint, so keep something animati
 ## Waybar
 
 wAyR speaks `ext/workspaces` (rostrums) and `wlr/taskbar`; the `sway/*` modules need
-sway's IPC and stay disabled. A minimal config:
+sway's IPC and stay disabled. Each rostrum's workspace is named by its number and
+layout (`2 tile`) and renamed when Ctrl+L or a config reload changes it, so `{name}`
+shows both. A minimal config:
 
 ```json
 { "position": "top",
