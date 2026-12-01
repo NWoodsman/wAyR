@@ -433,6 +433,7 @@ M8 can move earlier if nested mouselook (M2) proves too awkward.
   changes made (conversion, cropping, reorientation), as CC BY 4.0 requires. Keep the
   original `license.txt` beside each scene.
 - First candidate: "Lego T-rex" by Olli Huttunen (https://superspl.at/scene/a39abad1),
-  CC BY 4.0. The Mip-NeRF 360 / Deep Blending mirrors used in testing have unclear
+  CC BY 4.0, and "SLC Back Alley" by dillthebill (https://superspl.at/scene/1194c3b9),
+  CC BY 4.0 (3M splats, 707 MB; already in meters). The Mip-NeRF 360 / Deep Blending mirrors used in testing have unclear
   redistribution terms; don't ship them without checking.
 - Local reference assets live in `ref/` (git-ignored).
