@@ -94,12 +94,25 @@ impl WayrState {
         let size = self.window_size(window, area);
         if let Some(toplevel) = window.toplevel() {
             let full = size == area.size;
+            // Maximized at the usable area; any other size is "tiled" on every side.
+            // Either way clients draw no shadows or resize margins outside the window and
+            // take the exact size (foot doesn't round to whole cells), so the panel and
+            // its border hug the visible window.
             toplevel.with_pending_state(|state| {
                 state.size = Some(size);
-                if full {
-                    state.states.set(xdg_toplevel::State::Maximized);
-                } else {
-                    state.states.unset(xdg_toplevel::State::Maximized);
+                let (max, tiled) = if full { (true, false) } else { (false, true) };
+                for (s, on) in [
+                    (xdg_toplevel::State::Maximized, max),
+                    (xdg_toplevel::State::TiledLeft, tiled),
+                    (xdg_toplevel::State::TiledRight, tiled),
+                    (xdg_toplevel::State::TiledTop, tiled),
+                    (xdg_toplevel::State::TiledBottom, tiled),
+                ] {
+                    if on {
+                        state.states.set(s);
+                    } else {
+                        state.states.unset(s);
+                    }
                 }
             });
             if toplevel.is_initial_configure_sent() {

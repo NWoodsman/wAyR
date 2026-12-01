@@ -66,7 +66,9 @@ impl WayrState {
                 .panels
                 .iter()
                 .filter(|w| self.rostrum_of(w) == slot)
-                .map(|w| (w.clone(), w.bbox()))
+                // The window geometry, not the bbox: client shadows and invisible resize
+                // margins outside it aren't part of the panel (or its border).
+                .map(|w| (w.clone(), w.geometry()))
                 .filter(|(_, b)| b.size.w > 0 && b.size.h > 0)
                 .collect();
             if windows.is_empty() {
