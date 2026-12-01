@@ -6,6 +6,7 @@
 
 mod panorama;
 mod shaders;
+mod splat;
 
 use std::{collections::HashMap, num::NonZeroU32};
 
@@ -42,6 +43,10 @@ pub struct ScenePass<'a> {
     /// `view` without translation (environment at infinity).
     pub view_rotation: Mat4,
     pub projection: Mat4,
+    /// Draw the panorama (else the background starts black).
+    pub sky: bool,
+    /// Gaussian splat environment, drawn over the panorama and under everything else.
+    pub splat: Option<&'a crate::splat::SplatDraw>,
     pub panels: &'a [PanelDraw],
     /// Popups floating in front of panels (drawn after panels and shadows).
     pub popups: &'a [PanelDraw],
@@ -99,6 +104,7 @@ pub struct SceneRenderer {
     overlay_vao: glow::VertexArray,
     overlay_vbo: glow::Buffer,
     panorama: glow::Texture,
+    splats: splat::SplatRenderer,
     target: Option<Target>,
     /// tex_id -> sampled as GL_TEXTURE_EXTERNAL_OES (Smithay doesn't expose this).
     external: HashMap<u32, bool>,
@@ -169,6 +175,7 @@ impl SceneRenderer {
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
 
             let panorama_tex = upload_panorama(&gl, panorama)?;
+            let splats = splat::SplatRenderer::new(&gl).context("splat shader")?;
 
             Ok(Self {
                 gl,
@@ -185,6 +192,7 @@ impl SceneRenderer {
                 overlay_vao,
                 overlay_vbo,
                 panorama: panorama_tex,
+                splats,
                 target: None,
                 external: HashMap::new(),
                 max_anisotropy,
@@ -209,6 +217,8 @@ impl SceneRenderer {
             view,
             view_rotation,
             projection,
+            sky,
+            splat,
             panels,
             popups,
             shadows,
@@ -234,15 +244,35 @@ impl SceneRenderer {
             // Environment at infinity: rotation-only view, no depth.
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::BLEND);
-            gl.use_program(Some(self.programs.sky));
-            let inv = (projection * view_rotation).inverse();
-            set_mat4(gl, self.programs.sky, "u_inv_view_proj", &inv);
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.panorama));
-            set_i32(gl, self.programs.sky, "u_pano", 0);
-            gl.bind_vertex_array(Some(self.empty_vao));
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            if sky {
+                gl.use_program(Some(self.programs.sky));
+                let inv = (projection * view_rotation).inverse();
+                set_mat4(gl, self.programs.sky, "u_inv_view_proj", &inv);
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.panorama));
+                set_i32(gl, self.programs.sky, "u_pano", 0);
+                gl.bind_vertex_array(Some(self.empty_vao));
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            }
+        }
 
+        // Splats are background for now: no depth, so panels always draw over them.
+        if let Some(splat) = splat {
+            let gl = &self.gl;
+            unsafe {
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                gl.depth_mask(false);
+                let drawn = self.splats.draw(gl, splat, view, projection, size);
+                gl.depth_mask(true);
+                if let Err(err) = drawn {
+                    tracing::error!(?err, "splat pass failed");
+                }
+            }
+        }
+
+        let gl = &self.gl;
+        unsafe {
             // Panels: depth-tested, premultiplied alpha.
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LESS);

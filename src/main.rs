@@ -9,6 +9,7 @@ mod protocols;
 mod render;
 mod rostrum;
 mod scene;
+mod splat;
 mod state;
 mod visibility;
 
@@ -103,6 +104,7 @@ fn main() -> Result<()> {
     if let Some(path) = config_path {
         state.watch_config(&event_loop.handle(), path);
     }
+    state.start_splats(&event_loop.handle());
 
     state.apply_output_scale();
     state.view = cli.view;

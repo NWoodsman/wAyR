@@ -292,6 +292,16 @@ Waybar is a normal client that needs these protocols:
   with the index buffer uploaded asynchronously. Option: a GPU sort if we target ES 3.1.
 - Splats replace the Env pass. Panels still depth-test against them if we write
   approximate splat depth. Start without depth interaction (splats = background).
+- **Runtime scale (M9b).** `[environment.splat] scale` sets the base size. On top of it, a
+  runtime multiplier `k` (keys, default `Ctrl+=` / `Ctrl+-`, ×1.1 per press with tweening,
+  `Ctrl+0` resets) resizes the scene **about the camera's floor point**
+  `P = (cam.x, 0, cam.z)`, so whatever you're looking at stays in the same direction and you
+  stay standing on the floor: `position' = P + f·(position − P)`, `scale' = f·scale`.
+  The scale affects only the splats: panels, rostrums and move speed stay in real meters.
+  The current multiplier and position offset go in `$XDG_STATE_HOME/wayr/splat`,
+  keyed by the scene path (the config is never rewritten), and a log line prints the
+  equivalent `scale`/`position` to copy into the config. Changing `path` or `scale` in
+  the config clears the override.
 
 ---
 
@@ -378,8 +388,8 @@ longer needed now that the winit backend is gone, and can be removed.
 | **M5** ✅ | Desktop2D state: `Alt+F` (from Navigate or Insert) flies until the focused panel fills the view, then only that window renders with plain desktop input and the others are hidden; `Alt+F` or a hot-corner double click flies back. Only those are intercepted in 2D. `examples/keys.rs` injects real-keymap shortcuts for headless tests | Seamless in/out when nested, typing works in 2D |
 | **M6** ✅ | HUD. **6a** ✅: layer-shell (overlay/top/bottom layers as a HUD over 3D, Waybar defaults to bottom; exclusive zones shrink the usable area every window is sized to; 2D framing offsets for the zone), xdg-output, exclusive-keyboard layers (launchers), `Alt+Enter` → rofi. **6b** ✅: wlr-foreign-toplevel (taskbar: activate focuses and flies, or swaps the 2D window), ext-workspace ↔ bound rostrums (activate flies, leaving 2D), idle-inhibit forwarded to the host; 2D window input clipped to the usable area | Waybar works in both states |
 | **M7** ✅ | Config (`~/.config/wayr/config.toml`, hot-reloaded via notify; `docs/config.example.toml`): camera, panel size/spacing, colors, commands, default layout, rostrum seeds (runtime binds in the state file win), `[[rule]]`s, bindings per state (Navigate/Insert/2D, `exec`, `none`) and positional movement keys | Edit config → live change |
-| **M8** | udev/DRM backend: libseat, libinput relative motion, `DrmCompositor`, dmabuf feedback, **direct/overlay scanout in 2D** | `drm_info`/logs confirm the window on a hardware plane |
-| **M9** | Gaussian splat environment | Splat scene replaces panorama |
+| **M8** ✅ | udev/DRM backend: libseat, libinput relative motion, `DrmCompositor`, dmabuf feedback, **direct/overlay scanout in 2D** | `drm_info`/logs confirm the window on a hardware plane |
+| **M9** | Gaussian splat environment. **9a**: `.ply`/`.splat` loading on a thread, `[environment.splat]` placement (up/origin/position/yaw/scale, live), EWA instanced quads from an RGBA32UI data texture, CPU radix sort by camera *distance* on a worker (mouselook never re-sorts). **9b**: runtime scale multiplier about the camera (keys, state file); cache the splat image while the camera is still; SH colour. **9c**: GPU sort if needed, `.spz`, optional panel occlusion | Splat scene replaces panorama |
 | **M10** | Wide view on multiple outputs (off-axis sub-frusta) | Scene continues seamlessly across monitors |
 
 HUD moved ahead of DRM because the 2D panel size depends on Waybar's exclusive zone.

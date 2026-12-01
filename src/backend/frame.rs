@@ -122,6 +122,9 @@ pub struct SceneInputs {
     pub hot_corner: Option<f32>,
     /// Where to draw the pointer cursor, if visible.
     pub cursor_at: Option<Point<f64, Logical>>,
+    /// Draw the panorama.
+    pub sky: bool,
+    pub splat: Option<crate::splat::SplatDraw>,
 }
 
 impl SceneInputs {
@@ -179,7 +182,13 @@ impl SceneInputs {
                 popups.push(popup);
             }
         }
+        let splat_config = state.config.splat();
+        let splat = state
+            .splats
+            .frame(state.camera.position, splat_config.model());
         Self {
+            sky: splat.is_none() || splat_config.backdrop,
+            splat,
             geoms,
             popups,
             shadows,

@@ -83,6 +83,8 @@ pub struct WayrState {
     pub return_2d: Option<crate::desktop2d::Return2d>,
     /// Something visible changed since the last presented 3D frame.
     pub scene_dirty: bool,
+    /// Gaussian splat environment (loading, sorting).
+    pub splats: crate::splat::SplatEnv,
     /// Panels outside the view: suspended, left the output, watchdog-only frame callbacks.
     pub hidden: HashSet<Window>,
     pub last_watchdog_ms: u32,
@@ -197,6 +199,7 @@ impl WayrState {
             pending_2d: None,
             return_2d: None,
             scene_dirty: true,
+            splats: Default::default(),
             hidden: HashSet::new(),
             last_watchdog_ms: 0,
             input_mode: InputMode::Navigate,

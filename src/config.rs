@@ -88,6 +88,65 @@ impl Default for CameraConfig {
 pub struct EnvironmentConfig {
     /// Equirectangular image; `~` is expanded. Read at startup (WAYR_PANORAMA overrides).
     pub panorama: Option<String>,
+    /// Gaussian splat scene drawn instead of the panorama (WAYR_SPLAT overrides the path).
+    pub splat: Option<SplatConfig>,
+}
+
+/// Placement of a splat scene in the world. Captures come in arbitrary units and
+/// orientation: `up` levels the scene, `origin` picks the scene point that lands on
+/// `position`, then `yaw` turns it and `scale` converts its units to meters.
+/// Everything but `path` applies live; a new `path` loads in the background.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SplatConfig {
+    /// `.ply` (3DGS training output) or `.splat`; `~` is expanded.
+    pub path: Option<String>,
+    /// World position (meters) of `origin`.
+    pub position: [f32; 3],
+    /// The scene point (scene units) placed at `position`.
+    pub origin: [f32; 3],
+    /// The scene's up direction (scene units). 3DGS/COLMAP captures are usually -Y.
+    pub up: [f32; 3],
+    /// Degrees about world +Y, after leveling.
+    pub yaw: f32,
+    /// Meters per scene unit.
+    pub scale: f32,
+    /// Also draw the panorama behind the splats (else black).
+    pub backdrop: bool,
+}
+
+impl Default for SplatConfig {
+    fn default() -> Self {
+        Self {
+            path: None,
+            position: [0.0; 3],
+            origin: [0.0; 3],
+            up: [0.0, -1.0, 0.0],
+            yaw: 0.0,
+            scale: 1.0,
+            backdrop: false,
+        }
+    }
+}
+
+impl SplatConfig {
+    /// Scene -> world.
+    pub fn model(&self) -> glam::Mat4 {
+        use glam::{Mat4, Quat, Vec3};
+        let up = Vec3::from(self.up).try_normalize().unwrap_or(Vec3::Y);
+        // Leveling: up -> +Y. For an upside-down scene (up = -Y), turn about X so the
+        // scene's +Z (COLMAP's forward) ends up at -Z (our forward).
+        let level = if up.dot(Vec3::Y) < -0.9999 {
+            Quat::from_rotation_x(std::f32::consts::PI)
+        } else {
+            Quat::from_rotation_arc(up, Vec3::Y)
+        };
+        let rotation = Quat::from_rotation_y(self.yaw.to_radians()) * level;
+        Mat4::from_translation(Vec3::from(self.position))
+            * Mat4::from_quat(rotation)
+            * Mat4::from_scale(Vec3::splat(self.scale.max(1e-6)))
+            * Mat4::from_translation(-Vec3::from(self.origin))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -336,12 +395,31 @@ impl Config {
     }
 
     pub fn panorama(&self) -> Option<PathBuf> {
-        let p = self.file.environment.panorama.as_deref()?;
-        Some(match p.strip_prefix("~/") {
-            Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
-            None => PathBuf::from(p),
-        })
+        expand_tilde(self.file.environment.panorama.as_deref()?)
     }
+
+    /// `WAYR_SPLAT`, else `[environment.splat] path`.
+    pub fn splat_path(&self) -> Option<PathBuf> {
+        if let Some(p) = std::env::var_os("WAYR_SPLAT") {
+            return Some(PathBuf::from(p));
+        }
+        expand_tilde(self.splat().path.as_deref()?)
+    }
+
+    /// `[environment.splat]`, or its defaults when absent.
+    pub fn splat(&self) -> std::borrow::Cow<'_, SplatConfig> {
+        match &self.file.environment.splat {
+            Some(s) => std::borrow::Cow::Borrowed(s),
+            None => std::borrow::Cow::Owned(SplatConfig::default()),
+        }
+    }
+}
+
+fn expand_tilde(p: &str) -> Option<PathBuf> {
+    Some(match p.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        None => PathBuf::from(p),
+    })
 }
 
 /// "#rrggbb" or "#rrggbbaa".
@@ -676,6 +754,8 @@ impl crate::state::WayrState {
         }
         let rescale = config.output_scale != self.config.output_scale;
         self.config = config;
+        let splat_path = self.config.splat_path();
+        self.splats.set_path(splat_path);
         if rescale {
             self.apply_output_scale();
         }

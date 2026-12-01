@@ -15,6 +15,20 @@ look_sensitivity = 0.12  # degrees per mouse count
 # a test environment is drawn (red marker = forward).
 panorama = "~/Pictures/pano.jpg"
 
+# Gaussian splat scene, drawn instead of the panorama (WAYR_SPLAT overrides `path`).
+# `.ply` (3DGS training output) or `.splat`. Captures come in arbitrary units and
+# orientation: `up` levels the scene, `origin` (scene units) lands on `position`
+# (meters), then `yaw` turns it and `scale` converts to meters. All but `path` apply
+# live; a new `path` loads in the background. Example: the Mip-NeRF 360 bonsai.
+[environment.splat]
+path = "~/splats/bonsai-7k.ply"
+up = [0.075, -0.765, -0.639]   # default [0, -1, 0] (COLMAP)
+origin = [0.07, 0.07, 0.05]
+position = [0.0, 1.2, -1.2]
+yaw = 0.0
+scale = 0.3
+backdrop = false               # also draw the panorama behind the splats
+
 [panels]
 height_m = 0.9           # height of a window panel; its width follows the screen
 radius_m = 1.4           # free: distance from the camera; tile/row: from the rostrum point
