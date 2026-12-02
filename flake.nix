@@ -36,8 +36,36 @@
           libglvnd # libEGL / libGLESv2
           pixman
         ];
+        rustPlatform = pkgs.makeRustPlatform {
+          cargo = rustToolchain;
+          rustc = rustToolchain;
+        };
+
+        # `nix run github:NWoodsman/wAyR -- --spawn foot`: a release build, wrapped so it
+        # finds EGL/GLES (dlopen()ed; the NixOS driver comes from /run/opengl-driver
+        # through libglvnd) and a cursor theme.
+        wayr = rustPlatform.buildRustPackage {
+          pname = "wayr";
+          version = "0.1.0";
+          src = pkgs.lib.cleanSource ./.;
+          cargoLock.lockFile = ./Cargo.lock;
+          nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper rustPlatform.bindgenHook ];
+          buildInputs = runtimeLibs;
+          doCheck = false;
+          postFixup = ''
+            wrapProgram $out/bin/wayr \
+              --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs} \
+              --suffix XCURSOR_PATH : ${pkgs.adwaita-icon-theme}/share/icons \
+              --set-default XCURSOR_THEME Adwaita \
+              --set-default XCURSOR_SIZE 24
+          '';
+          meta.mainProgram = "wayr";
+        };
       in
       {
+        packages.default = wayr;
+        packages.wayr = wayr;
+
         devShells.default = pkgs.mkShell {
           name = "wayr-dev";
 

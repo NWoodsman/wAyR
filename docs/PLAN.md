@@ -452,3 +452,99 @@ M8 can move earlier if nested mouselook (M2) proves too awkward.
   CC BY 4.0 (3M splats, 707 MB; already in meters). The Mip-NeRF 360 / Deep Blending mirrors used in testing have unclear
   redistribution terms; don't ship them without checking.
 - Local reference assets live in `ref/` (git-ignored).
+
+## 9. Future: wAyR as a daily-driver compositor
+
+M0–M9 make wAyR a working 3D compositor for a terminal, a browser and Waybar. Using it as
+the only session every day needs the protocols and session plumbing that people expect
+from sway, niri or Hyprland. This section collects them, with what smithay 0.7 already
+provides (most of it) and the questions that are specific to a 3D desktop.
+
+Effort: **S** = wire up a smithay module (an afternoon), **M** = a few days, **L** = a
+milestone of its own.
+
+### 9.1 What's there today
+xdg-shell (+ popups), layer-shell, wl_seat (pointer, keyboard, relative pointer, pointer
+constraints, cursor-shape), shm + dmabuf, xdg-output, viewporter, fractional-scale,
+idle-inhibit, wl_data_device (clipboard, drag and drop), wlr-foreign-toplevel,
+ext-workspace; nested and DRM backends (libseat, VT switching, direct scanout in 2D).
+Clients notice what's missing: foot already logs that there's no primary selection, no
+xdg-activation, no text input and no decoration manager.
+
+### 9.2 Blockers for daily use
+
+| Need | Protocol / piece | smithay 0.7 | Effort | wAyR notes |
+|---|---|---|---|---|
+| Screenshots, recording, screen sharing | `wlr-screencopy-v1`, `ext-image-copy-capture-v1` (+ `ext-image-capture-source`, `ext-foreign-toplevel-image-capture-source` for single windows) | **no**: write it by hand from `wayland-protocols(-wlr)`, like foreign-toplevel | M–L | Output capture = the composed 3D frame (copy the resolved FBO). Window capture = the panel's composited texture, which we already keep per surface. A captured window must not be throttled while hidden (§2.3.1): capture counts as visible. Enables grim, wf-recorder, OBS and, via `xdg-desktop-portal-wlr`, browser/Zoom screen sharing |
+| Lock screen | `ext-session-lock-v1` | yes | M | Swaylock/hyprlock surfaces render flat, full-screen, with no scene behind them and every other client hidden. **Fail closed**: if the locker dies, stay locked (blank) instead of showing windows |
+| Idle / blanking | `ext-idle-notify-v1` | yes | S | Feeds swayidle/hypridle; we already forward idle-inhibit. DPMS-off on idle in DRM |
+| Server-side decorations | `xdg-decoration` | yes | S | Ask for SSD so clients drop CSD title bars and shadows; panels already have our border, and title/close could become 3D affordances (§9.4) |
+| Focus requests | `xdg-activation-v1` | yes | S | Activation = fly to the window (as foreign-toplevel activate does), or swap it in 2D. Ignore requests without a valid recent-input token (focus stealing) |
+| Clipboard | primary selection; `ext-data-control` / `wlr-data-control` | yes | S | Middle-click paste; clipboard managers and `wl-paste --watch`. Restrict data-control to trusted clients (§9.3 security-context) |
+| Keyboard / touchpad config | XKB layout, variant, options, repeat; libinput tap, natural scroll, accel profile | config only | S | New `[input]` table. Mouselook keeps raw motion (already) |
+| Startup programs | `[startup] exec = [...]` | n/a | S | Waybar, mako, polkit agent etc. without `--spawn` (today Waybar only runs if the launch line starts it) |
+| Displays | DRM hotplug, mode/refresh/scale per output, `wlr-output-management` (kanshi, wlr-randr) | partial | M | Single output today; multi-output is M10. Output scale already exists as `[output] scale` |
+| Explicit sync | `linux-drm-syncobj-v1` | yes | M | Matters on NVIDIA (595.x): avoids flicker and stale frames in games and Chromium. Needs syncobj support in the DRM backend |
+| X11 apps | XWayland | yes (`xwayland` feature), or spawn **xwayland-satellite** | S (satellite) / L (own XWM) | Decision 5 says out of scope; satellite (as niri does) runs X11 apps as ordinary Wayland toplevels, so no X window manager is needed. Covers Steam, older Electron and JetBrains |
+| Dialogs and transient windows | `xdg-dialog-v1`, `xdg-foreign-v2`, `xdg_toplevel.set_parent` | yes | M | A child toplevel (file chooser, "save changes?") should open in front of its parent panel, not at the center ray; a modal blocks its parent's input. Portal dialogs use xdg-foreign to find their parent |
+
+### 9.3 Expected polish
+
+| Need | Protocol | smithay 0.7 | Effort | Notes |
+|---|---|---|---|---|
+| Input methods (CJK, emoji) | `text-input-v3`, `input-method-v2` | yes | M | fcitx5 popup positioned on the panel in 3D (like popups) |
+| Fullscreen apps, games | `xdg_toplevel.set_fullscreen`, `tearing-control`, `content-type` | yes (partly) | M | Fullscreen = 2D with Waybar hidden and direct scanout (M8). Tearing and VRR for games in 2D only |
+| Frame pacing | `presentation-time`, `fifo-v1`, `commit-timing-v1` | yes | S–M | Video players and games. Hidden panels keep their watchdog callbacks |
+| VMs, remote desktops | `keyboard-shortcuts-inhibit` | yes | S | Always keep an escape key that's never inhibited (leave 2D) |
+| Touchpad gestures, tablets | `pointer-gestures`, `tablet-v2` | yes | S / M | Gestures could also drive the camera in Navigate (swipe = strafe, pinch = push/pull) |
+| Night light | `wlr-gamma-control` (gammastep, wlsunset) or built in | no / n/a | S | Built in is easy: a color matrix in the final blit, which also works nested |
+| Sandboxing | `security-context-v1` | yes | S | Flatpak clients don't get screencopy, foreign-toplevel, data-control or virtual input |
+| Small protocols | single-pixel-buffer, alpha-modifier, xdg-toplevel-icon, xdg-system-bell, xdg-toplevel-tag | yes | S each | Icons for a future 3D window switcher; the bell can flash the panel border |
+| HDR / color | `color-management-v1` | no | L | Later; the splat pass would need a linear-light path |
+| VR headsets | `drm-lease-v1` | yes | L | Lease an HMD to an OpenXR runtime; a true stereo mode for wAyR is its own project |
+
+### 9.4 Session integration
+- **Session entry**: a `wayland-sessions/wayr.desktop` and a `wayr-session` wrapper that
+  exports `XDG_CURRENT_DESKTOP=wAyR`, runs `dbus-update-activation-environment
+  --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP` and starts `graphical-session.target`,
+  so portals, notifications and systemd user services find the session.
+- **Portals**: `wayr-portals.conf` choosing `wlr` for ScreenCast/Screenshot (needs
+  screencopy) and `gtk` for everything else (file chooser).
+- **IPC**: a socket plus a `wayr msg` CLI (fly to a rostrum, list windows with their
+  `(rostrum, index)`, cycle layout, reset workspace, reload). Scripts, status-bar
+  modules and the per-rostrum layout label could then use it instead of protocol tricks.
+- **Packaging**: the flake package (done), then a NixOS module and a home-manager module
+  (config file, session entry, portals, startup programs).
+- **Robustness**: if the compositor crashes, every client goes with it. Saved panels
+  (§2.6) already bring windows back to their places when the apps are reopened;
+  restart-on-crash in the session wrapper plus `[startup]` would make a crash cost a
+  few seconds. Logs go to the journal.
+
+### 9.5 Questions specific to a 3D desktop
+- **What is "the screen"?** For output capture it's the rendered view (what you see).
+  A "record this window" source should be the panel texture at its own resolution, so a
+  window recording doesn't depend on where you're standing.
+- **Comfort**: an option for reduced motion (instant rostrum jumps instead of flights,
+  no reflow tweens) for people prone to motion sickness, and a clearly documented way to
+  get back to a flat 2D desktop.
+- **Power**: the splat pass costs 12–19 ms of GPU time per frame on the test VM. A
+  daily driver needs the 9b still-camera cache, a lower-resolution environment option
+  and a "flat" environment (solid color or panorama) on battery.
+- **Keyboard-only use**: every action reachable from the keyboard, including
+  aim-and-focus (cycle panels on a rostrum) without the mouse.
+- **Window decorations in 3D**: with SSD, title, close and resize handles could be part
+  of the panel border, used with the reticle.
+
+### 9.6 Suggested order
+1. **M11 Daily basics**: `[startup]`, xdg-decoration, xdg-activation, primary selection +
+   data-control, `[input]` (XKB, libinput), session lock + idle notify.
+2. **M12 Capture**: wlr-screencopy then ext-image-copy-capture (output and window), the
+   portal config, so grim, wf-recorder, OBS and browser screen sharing work in both
+   backends.
+3. **M13 Apps**: xwayland-satellite, transient/dialog placement, text-input + input
+   method, keyboard-shortcuts-inhibit, fullscreen semantics, explicit sync.
+4. **M14 Session**: session entry and wrapper, IPC + CLI, NixOS/home-manager modules.
+
+Reference implementations to borrow from: smithay's `anvil`, **niri** (smithay-based;
+xwayland-satellite, screencopy, portals, IPC) and **cosmic-comp** (smithay-based,
+ext-image-copy-capture, session lock).

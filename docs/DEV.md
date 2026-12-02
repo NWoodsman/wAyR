@@ -59,6 +59,29 @@ Inside your Wayland session, from `nix develop`:
 cargo run -- --spawn foot
 ```
 
+Or, without a checkout, a release build from the flake (NixOS: the GPU driver comes from
+`/run/opengl-driver`):
+
+```sh
+nix run github:NWoodsman/wAyR -- --spawn foot
+nix run git+ssh://git@github.com/NWoodsman/wAyR -- --spawn foot   # private repo
+```
+
+The binary reads the same `~/.config/wayr/config.toml`; copy it (and the splat scene it
+points to) to the machine.
+
+### Recording footage
+
+wAyR runs as a window in your compositor, so record that window with the host's tools.
+`slurp` only picks a region; `wf-recorder` (wlroots screencopy) does the recording:
+
+```sh
+wf-recorder -g "$(slurp)" -f wayr.mp4                     # drag over the wAyR window
+wf-recorder -g "$(slurp)" -c h264_nvenc -f wayr.mp4       # encode on an NVIDIA GPU
+```
+
+Stop with Ctrl+C. Fullscreen the wAyR window first for clean 1080p/1440p footage.
+
 ## Standalone (DRM backend)
 
 wAyR drives a GPU and monitor itself when started from a text console (no
