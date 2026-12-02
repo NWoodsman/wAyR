@@ -179,8 +179,9 @@ impl WayrState {
                 .unwrap_or_else(|| rostrum::Pose::of(&Camera::home()));
             let kind = self.rostrums.layout(slot);
             // New windows go where you're looking when they open on the rostrum you're at;
-            // sent elsewhere (a rule), they go to the center of that rostrum's view.
-            let (ray, look) = if slot == self.rostrums.current {
+            // sent elsewhere (a rule), or while flying there, they go to the center of
+            // that rostrum's view.
+            let (ray, look) = if slot == self.rostrums.current && !self.rostrums.flying() {
                 (ray, look)
             } else {
                 let view = Camera {
@@ -204,7 +205,11 @@ impl WayrState {
                     geo::row_layout(&sizes, anchor.position, anchor.yaw, spacing)
                 }
                 LayoutKind::Tile => self.tile_targets(&windows, &sizes, &shown, &ray, anchor),
-                LayoutKind::Free => Vec::new(), // placed one by one below
+                // Placed one by one below; after a reset, spread out as a row would be.
+                LayoutKind::Free if windows.iter().any(|(w, _)| self.replace.contains(w)) => {
+                    geo::row_layout(&sizes, anchor.position, anchor.yaw, spacing)
+                }
+                LayoutKind::Free => Vec::new(),
             };
 
             for (i, ((window, bbox), size_m)) in windows.into_iter().zip(sizes).enumerate() {
@@ -218,6 +223,11 @@ impl WayrState {
                         let p = dragged.unwrap();
                         self.placements.insert(window.clone(), Placement::Free(p));
                         p
+                    }
+                    LayoutKind::Free if self.replace.contains(&window) => {
+                        self.placements
+                            .insert(window.clone(), Placement::Free(targets[i]));
+                        targets[i]
                     }
                     LayoutKind::Free => match self.placements.get(&window) {
                         Some(Placement::Free(p)) => *p,
@@ -265,6 +275,7 @@ impl WayrState {
             self.scene_dirty = true;
         }
         self.layout_cache = out;
+        self.replace.clear();
     }
 
     /// Tile targets for one rostrum; windows without a tile attach next to the placed ones.
@@ -297,6 +308,7 @@ impl WayrState {
                         // Switching in: snap from where it is. New: follow the ray.
                         let dir = shown
                             .get(w)
+                            .filter(|_| !self.replace.contains(w))
                             .map(|p| (p.position - anchor.position).normalize_or(Vec3::NEG_Z))
                             .unwrap_or_else(|| ray_on_sphere(ray, anchor.position, spacing.radius));
                         let t = geo::attach_tile(
@@ -348,7 +360,7 @@ impl WayrState {
     }
 
     /// `[[rule]]`s send a window to a rostrum once, when it first shows (its app id and
-    /// title are set by then).
+    /// title are set by then), and its saved state comes back (`restore_panel`).
     fn apply_rules(&mut self) {
         self.ruled.retain(|w| self.panels.contains(w));
         for window in self.panels.clone() {
@@ -372,10 +384,12 @@ impl WayrState {
                         })
                         .unwrap_or_default()
                 });
-            if let Some(slot) = self.config.rule_for(&app_id, &title) {
+            let ruled = self.config.rule_for(&app_id, &title);
+            if let Some(slot) = ruled {
                 tracing::info!(app_id, rostrum = rostrum::slot_name(slot), "window rule");
-                self.window_rostrum.insert(window, slot);
+                self.window_rostrum.insert(window.clone(), slot);
             }
+            self.restore_panel(&window, &app_id, &title, ruled);
         }
     }
 

@@ -226,6 +226,16 @@ TOML at `$XDG_CONFIG_HOME/wayr/config.toml`, hot-reloaded with `notify`. User-wr
 **never rewritten by the compositor**. Rostrums can be seeded in config. Runtime rebinds are
 stored separately in `$XDG_STATE_HOME/wayr/state.toml`, and state overrides config.
 
+**Saved panels** (`$XDG_STATE_HOME/wayr/panels`): each window's rostrum, size factor and
+placement (free pose or tile), keyed by app id and the title it opened with. A window
+that opens claims the first unclaimed entry for its app id (same title preferred) and
+goes back where it was; a `[[rule]]` rostrum still wins. Written at most once a second
+and on exit; the 100 most recently used entries are kept. **Reset workspace**
+(`Ctrl+Shift+R`): rostrum 1 keeps its pose and layout, rostrums 2–10 are unbound (config
+seeds come back, Waybar drops them), every window moves to rostrum 1 at its default
+size (a free rostrum spreads them as a row would), saved panels are forgotten, and the
+camera flies to rostrum 1. Windows stay open.
+
 ```toml
 [camera]
 fov_y = 70.0            # degrees

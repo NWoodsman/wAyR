@@ -46,8 +46,8 @@ impl WorkspaceState {
 }
 
 impl WayrState {
-    /// Send newly bound rostrums, layout renames and active-state changes. Called once
-    /// per loop iteration.
+    /// Send newly bound and unbound rostrums, layout renames and active-state changes.
+    /// Called once per loop iteration.
     pub fn refresh_workspaces(&mut self) {
         let dh = self.display_handle.clone();
         let current = self.rostrums.current;
@@ -56,6 +56,12 @@ impl WayrState {
         for b in &mut self.workspaces.bound {
             let mut changed = false;
             for (slot, &is_bound) in bound_slots.iter().enumerate() {
+                if !is_bound && let Some(ws) = b.workspaces[slot].take() {
+                    b.group.workspace_leave(&ws);
+                    ws.removed();
+                    b.layouts[slot] = None;
+                    changed = true;
+                }
                 if is_bound && b.workspaces[slot].is_none() {
                     b.workspaces[slot] =
                         create_workspace(&dh, b, slot, slot == current, layouts[slot]);

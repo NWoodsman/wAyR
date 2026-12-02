@@ -279,6 +279,7 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
     ("Alt+Backslash", "terminal"),
     ("Alt+Return", "launcher"),
     ("Alt+BackSpace", "close"),
+    ("Ctrl+Shift+R", "reset-workspace"),
 ];
 const DEFAULT_INSERT: &[(&str, &str)] = &[("Alt+I", "navigate"), ("Alt+F", "toggle-2d")];
 const DEFAULT_DESKTOP2D: &[(&str, &str)] = &[("Alt+F", "toggle-2d")];
@@ -488,6 +489,7 @@ pub enum Action {
     Terminal,
     Launcher,
     CloseAimed,
+    ResetWorkspace,
     Exec(String),
 }
 
@@ -508,6 +510,7 @@ impl Action {
             "terminal" => Self::Terminal,
             "launcher" => Self::Launcher,
             "close" => Self::CloseAimed,
+            "reset-workspace" => Self::ResetWorkspace,
             other => return Err(format!("unknown action {other:?}")),
         }))
     }

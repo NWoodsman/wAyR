@@ -119,6 +119,23 @@ impl Rostrums {
         next
     }
 
+    /// Reset workspace: keep slot 1's pose and layout, unbind the rest (config seeds
+    /// fill them again).
+    pub fn reset(&mut self, seeds: &[(usize, Pose, Option<LayoutKind>)], default: LayoutKind) {
+        let keep = (self.slots[0], self.layouts[0]);
+        self.slots = [None; SLOTS];
+        self.layouts = [None; SLOTS];
+        self.from_state = [false; SLOTS];
+        self.apply_config(seeds, default);
+        if let Some(pose) = keep.0 {
+            self.slots[0] = Some(pose);
+            self.layouts[0] = keep.1;
+            self.from_state[0] = true;
+        }
+        self.current = 0;
+        self.save();
+    }
+
     /// Store `pose` in `slot` and make it current.
     pub fn bind(&mut self, slot: usize, pose: Pose) {
         self.slots[slot] = Some(pose);

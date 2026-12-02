@@ -203,6 +203,7 @@ impl WayrState {
             Action::Terminal => self.spawn_terminal(),
             Action::Launcher => self.spawn_launcher(),
             Action::CloseAimed => self.close_aimed(),
+            Action::ResetWorkspace => self.reset_workspace(),
             Action::Toggle2D => self.toggle_2d(),
             Action::Exec(cmd) => self.spawn(&cmd),
         }

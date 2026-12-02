@@ -75,7 +75,7 @@ scale = 1.0              # apps draw this much bigger (HiDPI); 1.5, 2 etc. for a
 # 0 is rostrum 10. Modifiers: Ctrl, Alt, Shift, Super.
 #
 # Actions: insert, navigate, release-pointer, toggle-2d, rostrum-go, rostrum-bind,
-#          layout-cycle, terminal, launcher, close, "exec <command>", none
+#          layout-cycle, terminal, launcher, close, reset-workspace, "exec <command>", none
 [bindings.navigate]       # 3D, looking around (keys never reach apps)
 "I" = "insert"
 "Escape" = "release-pointer"
@@ -86,6 +86,7 @@ scale = 1.0              # apps draw this much bigger (HiDPI); 1.5, 2 etc. for a
 "Alt+Backslash" = "terminal"
 "Alt+Return" = "launcher"
 "Alt+BackSpace" = "close"
+"Ctrl+Shift+R" = "reset-workspace"  # keep rostrum 1, unbind the rest, gather windows there
 # "Alt+B" = "exec foot -e btop"
 
 [bindings.insert]         # 3D, typing into the focused window (unbound keys go to it)

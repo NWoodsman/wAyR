@@ -91,6 +91,11 @@ pub struct WayrState {
     pub fill_2d: Option<Window>,
     /// Entering 2D waits for this window to commit the usable-area size (since when).
     pub pending_fill: Option<(Window, Instant)>,
+    /// Saved panels (rostrum, size, placement by app id) and each live window's entry.
+    pub panel_store: crate::panel_store::PanelStore,
+    pub panel_entries: HashMap<Window, u64>,
+    /// Windows to place afresh on the next layout (reset workspace), not where shown.
+    pub replace: HashSet<Window>,
     /// Fractional wheel notches not yet applied to a panel size.
     pub wheel_accum: f64,
     /// The free panel being carried with Ctrl+left drag.
@@ -213,6 +218,9 @@ impl WayrState {
             panel_factors: HashMap::new(),
             fill_2d: None,
             pending_fill: None,
+            panel_store: crate::panel_store::PanelStore::load(),
+            panel_entries: HashMap::new(),
+            replace: HashSet::new(),
             wheel_accum: 0.0,
             drag: None,
             hidden: HashSet::new(),

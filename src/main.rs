@@ -6,6 +6,7 @@ mod handlers;
 mod input;
 mod layout;
 mod panel_size;
+mod panel_store;
 mod protocols;
 mod render;
 mod rostrum;
@@ -120,6 +121,7 @@ fn main() -> Result<()> {
         state.popups.cleanup();
         state.refresh_foreign_toplevels();
         state.refresh_workspaces();
+        state.sync_panel_store();
         state.backend.flush();
         if let Err(err) = state.display_handle.flush_clients() {
             tracing::warn!(?err, "flush_clients failed");
