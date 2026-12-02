@@ -648,7 +648,10 @@ fn handle_host_event(state: &mut WayrState, event: HostEvent) {
             // A configure must be followed by a commit; force a full frame.
             render(state, true);
         }
-        HostEvent::Close => state.loop_signal.stop(),
+        HostEvent::Close => {
+            tracing::info!("host closed the window: quitting");
+            state.loop_signal.stop();
+        }
         HostEvent::Frame => {
             let Backend::Nested(data) = &mut state.backend else {
                 return;

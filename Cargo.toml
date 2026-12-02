@@ -12,6 +12,7 @@ half = "2"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 notify = { version = "8", default-features = false }
 serde = { version = "1", features = ["derive"] }
+signal-hook = "0.3"
 smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop", "renderer_gl", "backend_egl", "backend_drm", "backend_gbm", "backend_libinput", "backend_udev", "backend_session_libseat", "use_system_lib"] }
 smithay-client-toolkit = { version = "0.19", default-features = false, features = ["xkbcommon"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }

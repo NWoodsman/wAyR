@@ -107,6 +107,7 @@ fn main() -> Result<()> {
         state.watch_config(&event_loop.handle(), path);
     }
     state.start_splats(&event_loop.handle());
+    watch_signals(&event_loop.handle())?;
 
     state.apply_output_scale();
     state.view = cli.view;
@@ -128,6 +129,39 @@ fn main() -> Result<()> {
         }
     })?;
 
+    tracing::info!("exiting");
+    Ok(())
+}
+
+/// SIGTERM, SIGINT and SIGHUP log and stop the loop, so wAyR exits normally (saved
+/// panels are written on the way out). SIGKILL can't be caught. The handler only writes
+/// to a pipe the event loop reads: no signal is blocked, so clients we spawn inherit
+/// normal signal handling.
+fn watch_signals(handle: &smithay::reexports::calloop::LoopHandle<'static, WayrState>) -> Result<()> {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
+    use std::io::Read;
+
+    // One pipe per signal: the handler writes a fixed byte, not the signal number.
+    for (sig, name) in [(SIGTERM, "SIGTERM"), (SIGINT, "SIGINT"), (SIGHUP, "SIGHUP")] {
+        let (read, write) = std::os::unix::net::UnixStream::pair()?;
+        read.set_nonblocking(true)?;
+        write.set_nonblocking(true)?;
+        signal_hook::low_level::pipe::register(sig, write)?;
+        handle
+            .insert_source(
+                Generic::new(read, Interest::READ, Mode::Level),
+                move |_, read, state| {
+                    let mut buf = [0u8; 16];
+                    // SAFETY: we only read from the stream; the source keeps it alive.
+                    while let Ok(1..) = unsafe { read.get_mut() }.read(&mut buf) {}
+                    tracing::info!(signal = name, "received signal: quitting");
+                    state.loop_signal.stop();
+                    Ok(PostAction::Continue)
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("signal source: {e}"))?;
+    }
     Ok(())
 }
 
