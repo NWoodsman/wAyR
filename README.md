@@ -1,0 +1,379 @@
+# wAyR
+
+A 3D spatial Wayland compositor. wAyR puts each application window on a panel in a 3D
+scene, set against a panoramic image or a Gaussian-splat capture. You fly between
+numbered viewpoints called **rostrums**. When you want an ordinary desktop, one key
+flies the camera onto a window and hands it over as a plain 2D window, which can be
+scanned out directly on the DRM backend.
+
+Built on [smithay](https://github.com/Smithay/smithay) 0.7, with a custom OpenGL ES 3
+scene pass written with [glow](https://github.com/grovesNL/glow).
+
+- **Two backends:** *nested*, a window inside another Wayland compositor (local, or
+  remote through waypipe), and *DRM*, standalone on a GPU and monitor from a text console.
+- **Three layouts per rostrum:** `free` (windows stay where you place them), `tile` (a
+  sphere of tiles around the viewpoint), and `row` (side-by-side rows around you).
+- **Two 3D input modes:** *Navigate* (WASD and mouselook, apps get no input) and
+  *Insert* (the keyboard goes to the focused panel and the pointer is projected onto it).
+- **Persistent state:** rostrum poses and each window's rostrum, size and placement are
+  saved and restored across restarts.
+- **Waybar works** through `ext-workspace` (one workspace per rostrum) and
+  `wlr-foreign-toplevel` (taskbar).
+
+Design notes are in [`docs/PLAN.md`](docs/PLAN.md), and the development workflow is in
+[`docs/DEV.md`](docs/DEV.md).
+
+---
+
+## Dependencies
+
+### Rust
+
+- Stable Rust, pinned by [`rust-toolchain.toml`](rust-toolchain.toml). The crate uses
+  **edition 2024**, so you need Rust 1.85 or newer.
+- Main crates: `smithay` (Wayland server, EGL/GLES, DRM/GBM, libinput, libseat, udev),
+  `smithay-client-toolkit` (for the nested backend's connection to the host), `glow`
+  (raw GL), `glam` (math), `image` (PNG/JPEG panoramas), `half` (f16 packing for splats),
+  `notify` (config hot-reload), `toml`/`serde`, `clap`, `tracing`.
+
+### Native libraries
+
+smithay links against some of these and `dlopen()`s others at runtime:
+
+| Purpose | Libraries |
+|---|---|
+| Wayland and input | `wayland`, `libxkbcommon`, `libinput`, `udev`, `seatd` (libseat) |
+| Graphics | `libdrm`, `libgbm`, `libglvnd` (libEGL / libGLESv2), `pixman` |
+| Build | `pkg-config`, a C compiler (gcc or clang) |
+
+### Runtime
+
+- A GPU and driver with **EGL and OpenGL ES 3.0**. Development has been on NVIDIA.
+  Some features are used only when the driver offers them:
+  `GL_OES_EGL_image_external` (some dmabufs), `GL_EXT_texture_filter_anisotropic`, and
+  `GL_EXT_disjoint_timer_query` (splat pass timing).
+- **Nested:** a Wayland host compositor (e.g. sway or mango). If you
+  run remotely, install `waypipe` 0.10+ on both machines.
+- **DRM:** an active local session through logind or seatd.
+- An xcursor theme. Adwaita is the default, and a built-in arrow is used if no theme loads.
+- Optional clients: `foot` (the default terminal), `rofi` (the default launcher), `waybar`.
+
+---
+
+## Installation
+
+### With Nix (recommended)
+
+Run a release build without a checkout:
+
+```sh
+nix run github:NWoodsman/wAyR -- --spawn foot
+```
+
+Or build it from a checkout:
+
+```sh
+nix build            # result/bin/wayr
+```
+
+See [The Nix flake](#the-nix-flake) below for what the package and dev shell contain.
+
+### With Cargo (any distribution)
+
+Install the native libraries listed above (on most distributions, the `-dev`/`-devel`
+packages), then:
+
+```sh
+git clone https://github.com/NWoodsman/wAyR.git
+cd wAyR
+cargo build --release
+./target/release/wayr --spawn foot
+```
+
+When run inside the checkout, rustup picks up `rust-toolchain.toml` and installs the
+pinned stable toolchain on its own. wAyR loads EGL and GLES at runtime, so
+`libEGL.so.1` and `libGLESv2.so.2` must be on the loader path. Distribution Mesa and
+NVIDIA packages already put them there.
+
+### Arch Linux
+
+```sh
+sudo pacman -S --needed base-devel git rustup pkgconf \
+    wayland libxkbcommon libinput systemd-libs seatd \
+    libdrm mesa libglvnd pixman adwaita-cursors foot
+rustup default stable
+
+cargo install --locked --git https://github.com/NWoodsman/wAyR.git
+wayr --spawn foot
+```
+
+`systemd-libs` provides libudev. `mesa` provides libgbm and the Mesa EGL/GLES drivers.
+On NVIDIA, also install `nvidia-utils` (or `nvidia-open` with it) and enable DRM KMS
+(`nvidia_drm.modeset=1`, the default on current drivers). `waybar`, `rofi` and
+`waypipe` are in the official repositories too.
+
+### Debian (13 "trixie" or newer) and Ubuntu (24.04 or newer)
+
+```sh
+sudo apt install build-essential git curl pkg-config \
+    libwayland-dev libxkbcommon-dev libinput-dev libudev-dev libseat-dev \
+    libdrm-dev libgbm-dev libegl-dev libgles-dev libpixman-1-dev \
+    adwaita-icon-theme foot
+
+# Distribution rustc is too old for edition 2024 on Debian 12 and some Ubuntu releases;
+# use rustup instead.
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
+
+cargo install --locked --git https://github.com/NWoodsman/wAyR.git
+wayr --spawn foot
+```
+
+On Debian 12 "bookworm" the same packages exist, but use rustup as shown, since the
+distribution's Rust 1.63 can't build edition 2024. For NVIDIA, use the proprietary
+driver packages (`nvidia-driver` from non-free) with `nvidia-drm.modeset=1`.
+
+### Notes for both
+
+- `cargo install` puts the binary in `~/.cargo/bin/wayr`. Make sure that directory is
+  on your `PATH`, or copy the binary to `/usr/local/bin`. To update, run the same
+  command again with `--force`.
+- If you only have SSH access to the repository, use
+  `--git ssh://git@github.com/NWoodsman/wAyR.git`.
+- **Standalone (DRM) sessions** need a seat manager. systemd-logind (the default on
+  Arch, Debian and Ubuntu) works without extra setup when you log in on a local TTY.
+  If you use seatd instead, enable `seatd.service` and add yourself to the `seat` group.
+- Without the Nix wrapper, set the cursor theme yourself if the default doesn't load:
+  `XCURSOR_THEME=Adwaita XCURSOR_SIZE=24 wayr`.
+
+### Running
+
+```sh
+wayr [--backend auto|nested|drm] [--view 3d|2d] [--spawn CMD] [--config PATH]
+     [--drm-device /dev/dri/cardN] [--drm-connector HDMI-A-1] [--drm-mode 3840x2160@60]
+```
+
+- `--backend auto` (the default) runs nested when `WAYLAND_DISPLAY` is set, and
+  standalone on DRM when it isn't.
+- `--spawn` runs a shell command as a client once the compositor is up, e.g.
+  `--spawn 'waybar & foot'`. wAyR logs its socket name, so you can start more clients
+  with `WAYLAND_DISPLAY=wayland-N foot`.
+- **Standalone:** start wAyR from a TTY on the machine itself, not over SSH.
+  `Ctrl+Alt+BackSpace` quits, and `Ctrl+Alt+F1…F12` switch consoles.
+- **Remote:** `waypipe --video=h264 ssh host -- path/to/wAyR/scripts/run-nested.sh --spawn foot`.
+  [`docs/DEV.md`](docs/DEV.md) explains why to use `--video=h264` or `--no-gpu` on NVIDIA.
+
+### Configuration
+
+Copy [`docs/config.example.toml`](docs/config.example.toml) to
+`~/.config/wayr/config.toml`. Every key is optional, and the comments in the example
+document each one. The file is reloaded as soon as you save it. If it has an error, the
+error is logged and the previous configuration stays in effect.
+
+The compositor's own state is kept in `$XDG_STATE_HOME/wayr/` (`rostrums`, `panels`).
+
+### Default keys
+
+| State | Keys |
+|---|---|
+| Navigate | `W A S D` / arrows to move, `Q E` down/up, `Shift` fast, mouse to look. Click focuses the aimed panel. `I` Insert, `Esc` release the pointer, `Alt+F` 2D, `Ctrl+N` fly to rostrum N, `Ctrl+Shift+N` bind rostrum N to the current view, `Ctrl+L` cycle the layout, `Alt+\` terminal, `Alt+Enter` launcher, `Alt+BackSpace` close, `Ctrl+Shift+R` reset the workspace |
+| Navigate, wheel | `Ctrl+wheel` panel width, `Ctrl+Shift+wheel` panel height, `Shift+Alt+wheel` push/pull the panel |
+| Insert | Keys go to the app. `Alt+I`, or a double click in the top-left hot corner, returns to Navigate. `Alt+F` 2D |
+| 2D | Ordinary desktop input. `Alt+F` returns to 3D |
+
+You can rebind all of these under `[bindings.*]` in the config.
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `RUST_LOG` | Log filter (default `info`; try `info,wayr=debug`) |
+| `WAYR_PANORAMA` / `WAYR_SPLAT` | Override the configured panorama / splat file |
+| `WAYR_RENDER_NODE` | Render node for the nested backend, e.g. `/dev/dri/renderD129` |
+| `WAYR_HOST_SHM=1` | Nested: present through `wl_shm` instead of dmabuf |
+| `WAYR_LAUNCHER`, `TERMINAL` | Default launcher / terminal commands |
+| `WAYR_NO_SHORTCUTS_INHIBIT` | Don't inhibit the host's shortcuts |
+| `XKB_DEFAULT_LAYOUT` etc. | Keyboard layout (DRM backend) |
+
+---
+
+## The renderer
+
+### Overview
+
+Smithay's `GlesRenderer` owns the EGL context, imports client buffers (shm and dmabuf),
+and draws 2D elements. wAyR's 3D pass (`src/render/`) runs **inside that same GL
+context** with raw `glow` calls. The pass saves the GL state Smithay depends on and
+restores it afterwards, so Smithay can keep drawing on top.
+
+Each frame is built in two layers (`src/backend/frame.rs`):
+
+1. **Scene (3D):** environment, splats, panels, popups, outlines, reticle. Our GL code
+   draws these into our own framebuffer.
+2. **Overlay (2D):** the cursor and layer-shell surfaces (the HUD, e.g. Waybar), drawn
+   as ordinary Smithay render elements over the scene. In 2D view this layer is the whole
+   frame: the shown window plus its layers.
+
+Both backends share this code. They differ only in how a finished frame reaches the
+screen (see [Presentation](#presentation)).
+
+### Panels
+
+Each window's surface tree (the toplevel plus its subsurfaces) is composited into a
+**cached texture per window**, at the output scale. Popups get their own textures.
+Every cached texture gets a full **mip chain** and is sampled trilinearly with
+anisotropic filtering, so text stays readable on panels viewed at an angle or from a
+distance. The panel shader writes premultiplied alpha. XRGB buffers are drawn opaque,
+and dmabufs that can only be sampled as `GL_TEXTURE_EXTERNAL_OES` get their own shader
+variant.
+
+Each panel is a world-space unit quad with a model matrix that comes from its rostrum's
+layout (`src/scene/layout.rs`). When a window's target pose changes, the panel tweens
+there. Quads are sorted far to near so translucent pixels blend correctly. Popups float
+in front of their panel and cast a soft shadow onto it. Focus and aim borders are
+screen-space strokes with antialiased edges and a constant pixel width.
+
+Smithay's framebuffers have no depth attachment, so the scene is drawn into our own
+**4× MSAA** framebuffer (color + depth). It is resolved to a single-sample texture and
+then blitted, flipped vertically, into Smithay's target.
+
+### Environment: panoramas
+
+The background is an **equirectangular** image (PNG or JPEG, downscaled to fit the GL
+texture limit). A full-screen triangle rebuilds each pixel's view ray from the inverse
+rotation-only view-projection, so the environment sits at infinity and only turns with
+the camera. Without a configured image, a generated test pattern is drawn (a red marker
+shows forward, −Z).
+
+World convention: right-handed, **Y up, −Z forward, units in meters**.
+
+### Environment: Gaussian splats
+
+wAyR can draw a 3D Gaussian Splatting capture instead of (or over) the panorama
+(`src/splat/`, `src/render/splat.rs`):
+
+- **Formats:** `.ply` (INRIA 3DGS training output, SH degree 0) and `.splat`
+  (antimatter15's 32-byte records). A file loads on a background thread. Changing
+  `path` in the config loads the new scene without blocking the compositor.
+- **GPU layout:** every splat is packed into two `RGBA32UI` texels: position as f32 bits,
+  RGBA8 color, and the 3D covariance as six f16 values. This works on plain GLES 3.0
+  with no SSBOs or compute shaders.
+- **Drawing (EWA splatting):** instanced screen-space quads. The vertex shader projects
+  each 3D covariance to a 2D ellipse, the fragment shader evaluates the Gaussian, and the
+  results are blended back to front with premultiplied "over".
+- **Sorting:** a worker thread orders splats by **distance from the camera position**,
+  not by view depth. Turning the camera never needs a re-sort; one runs only after the
+  camera has moved a set distance. The draw order is a per-instance `uint` attribute.
+- **Placement:** captures come in arbitrary units and orientations. `up`, `origin`,
+  `position`, `yaw` and `scale` in `[environment.splat]` level the scene and convert it
+  to meters. All of them except `path` apply live.
+- **Occlusion:** with `occlude_panels = true`, nearer splats hide panels, so windows can
+  sit *inside* the scene. A depth-only pre-pass of the panels splits the splats into two
+  passes: splats behind the nearest panel are drawn before the panels and splats in front
+  after them. Panels are drawn exactly at the pre-pass depths (`LEQUAL`). The Insert-mode
+  panel and its popups are always drawn last, so the window you are typing into is never
+  hidden.
+- If the driver supports `GL_EXT_disjoint_timer_query`, the average GPU time of the
+  splat pass is logged every 120 frames.
+
+### Visibility throttling
+
+Panels outside the view frustum (widened slightly at the sides) stop getting frame
+callbacks, are configured as `suspended`, and leave the output (`src/visibility.rs`).
+Apps behind you therefore stop rendering. A watchdog callback about once a second keeps
+clients that block on a frame callback from stalling.
+
+### Presentation
+
+- **Nested** (`src/backend/nested.rs`): wAyR renders offscreen on its own render node
+  (GBM + EGL) into a swapchain of opaque XRGB8888 dmabufs, preferring the LINEAR
+  modifier, and sends them to the host with `zwp_linux_dmabuf_v1` and buffer damage.
+  Frames are paced by host frame callbacks. If the host has no linux-dmabuf (e.g.
+  `waypipe --no-gpu`), each frame is read back and sent as `wl_shm` instead. The host's
+  window size drives wAyR's output mode, so tiling resizes reach its clients. wAyR
+  always draws its own cursor.
+- **DRM** (`src/backend/drm.rs`): smithay's `DrmCompositor` on one output. The 3D scene
+  is a single full-screen element, with the cursor and HUD as normal elements on top. In
+  2D view, the shown window can be placed on a hardware plane (**direct scanout**).
+
+### 3D and 2D views
+
+`Alt+F` flies the camera until the focused panel exactly fills the view, then switches
+to plain 2D (`src/desktop2d.rs`). Only that window is rendered, it gets ordinary desktop
+input, and the 3D pass is skipped. A window larger than the screen is first resized to
+fit and gets its size back when you leave 2D. Pressing `Alt+F` again switches back at the
+same framing and flies the camera back to where it was.
+
+---
+
+## The Nix flake
+
+[`flake.nix`](flake.nix) targets `x86_64-linux` and `aarch64-linux`. Its inputs are
+`nixpkgs` (unstable), `flake-utils`, and `rust-overlay`. The Rust toolchain comes from
+`rust-toolchain.toml` through `rust-bin.fromRustupToolchainFile`, so Nix and rustup
+builds use the same compiler.
+
+### `packages.default` / `packages.wayr`
+
+A release build with `buildRustPackage`, using `Cargo.lock`. Tests are skipped
+(`doCheck = false`) because they need a GPU. The binary is wrapped with `makeWrapper` so
+it runs on any NixOS machine:
+
+- `LD_LIBRARY_PATH` gets the runtime libraries (wayland, libxkbcommon, libinput, udev,
+  seatd, libdrm, libgbm, libglvnd, pixman). EGL/GLES are `dlopen()`ed, and on NixOS
+  libglvnd finds the actual driver in `/run/opengl-driver`.
+- `XCURSOR_PATH` gets the Adwaita icon theme, with `XCURSOR_THEME=Adwaita` and
+  `XCURSOR_SIZE=24` as defaults you can override.
+
+```sh
+nix run github:NWoodsman/wAyR -- --spawn foot
+nix run git+ssh://git@github.com/NWoodsman/wAyR -- --spawn foot   # private repo access
+```
+
+On non-NixOS systems the wrapped binary still needs a GPU driver that libglvnd can find.
+[nixGL](https://github.com/nix-community/nixGL) is the usual workaround.
+
+### `devShells.default`
+
+`nix develop` (or `direnv allow`, since `.envrc` is `use flake`) provides:
+
+- **Toolchain:** the pinned Rust (with `rustfmt`, `clippy`, `rust-src`, `rust-analyzer`),
+  `pkg-config`, `clang`, `mold`, `cargo-watch`, `cargo-nextest`.
+- **Test clients:** `foot`, `weston` (weston-terminal), `waybar`, `rofi`.
+- **Debugging:** `wayland-info`, `wlr-randr`, `wev`, `drm_info`, `mesa-demos`
+  (eglinfo, es2gears), `renderdoc`, `apitrace`, `tracy`, `glslang` (to validate the
+  GLSL ES shaders).
+- **Environment:** `LD_LIBRARY_PATH` for the runtime libraries, `LIBCLANG_PATH`,
+  `RUST_SRC_PATH`, `RUST_BACKTRACE=1`, the Adwaita cursor theme, and `RUST_LOG=info`
+  unless you already set `RUST_LOG`.
+
+`scripts/run-nested.sh` changes into the repo and runs `nix develop -c cargo run -- "$@"`,
+which makes it a convenient remote command for waypipe.
+
+### `formatter`
+
+`nix fmt` runs `nixpkgs-fmt`.
+
+---
+
+## Repository layout
+
+```
+src/
+  main.rs            CLI, backend selection, event loop, signal handling
+  backend/           nested (host Wayland client), drm (standalone), frame (shared frame building)
+  render/            GLES 3 scene pass, panorama, splat renderer, shaders
+  splat/             splat file loading, GPU packing, back-to-front sorting
+  scene/             camera, view/input modes, layout geometry (free/tile/row)
+  handlers/          smithay protocol handlers (xdg-shell, layer-shell, fractional scale, ...)
+  protocols/         ext-workspace and wlr-foreign-toplevel for Waybar
+  input.rs           input routing for Navigate / Insert / 2D
+  rostrum.rs         numbered viewpoints and their persistence
+  layout.rs          applies layouts to windows, tweens, push/pull
+  panel_store.rs     saved per-app panel placement
+  desktop2d.rs       3D ⇄ 2D transitions
+  visibility.rs      off-screen throttling
+  config.rs          TOML config with hot reload
+examples/keys.rs     virtual keyboard/pointer for headless input tests
+docs/                design plan, dev guide, example config
+```
