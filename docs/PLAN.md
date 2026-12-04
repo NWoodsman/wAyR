@@ -583,7 +583,18 @@ xdg-activation, no text input and no decoration manager.
      Also xdg-toplevel-icon (accepted, not drawn yet): foot starts with no missing-
      protocol warnings.
    - Next: explicit sync (DRM), xdg-foreign (portal dialogs).
-4. **M14 Session**: session entry and wrapper, IPC + CLI, NixOS/home-manager modules.
+4. **M14 Session** ✅: session entry and wrapper, IPC + CLI, NixOS/home-manager modules.
+   - IPC (`src/ipc.rs`): `$XDG_RUNTIME_DIR/wayr-<display>.sock`, one JSON request and
+     reply per line; `wayr msg windows|rostrums|focus|rostrum|bind|layout|view|exec|
+     reload|reset|quit|version` or raw JSON. Launched programs get `WAYR_SOCKET`.
+   - `wayr-session` (desktop names, journal logging, restart after a crash, at most 3
+     a minute) runs `wayr --session` (`src/session.rs`): exports the environment to
+     systemd/D-Bus and starts `wayr-session.target` (binds
+     `graphical-session.target`); stops it and unsets the environment on exit.
+   - Flake package installs `wayr-session`, `wayland-sessions/wayr.desktop`, the user
+     target and the portal config. `nixosModules.default` (`programs.wayr.enable`:
+     session for display managers, portals, polkit, graphics) and
+     `homeManagerModules.default` (`programs.wayr.settings` → config.toml).
 
 Reference implementations to borrow from: smithay's `anvil`, **niri** (smithay-based;
 xwayland-satellite, screencopy, portals, IPC) and **cosmic-comp** (smithay-based,

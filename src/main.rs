@@ -5,6 +5,7 @@ mod desktop2d;
 mod dialogs;
 mod handlers;
 mod input;
+mod ipc;
 mod layout;
 mod panel_size;
 mod panel_store;
@@ -12,13 +13,14 @@ mod protocols;
 mod render;
 mod rostrum;
 mod scene;
+mod session;
 mod splat;
 mod state;
 mod visibility;
 mod xwayland;
 
 use anyhow::Result;
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 use crate::state::WayrState;
@@ -62,11 +64,34 @@ struct Cli {
     /// Config file (default: $XDG_CONFIG_HOME/wayr/config.toml). Reloaded on change.
     #[arg(long)]
     config: Option<std::path::PathBuf>,
+
+    /// Run as the login session (set by `wayr-session`): export the environment to
+    /// systemd/D-Bus and start wayr-session.target.
+    #[arg(long)]
+    session: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Send a request to the running wAyR (WAYR_SOCKET, else the socket for
+    /// WAYLAND_DISPLAY) and print the JSON reply: windows, rostrums, focus <app_id | r i>,
+    /// rostrum <n>, bind <n>, layout [cycle|free|tile|row] [n], view [toggle|2d|3d],
+    /// exec <command...>, reload, reset, quit, version, or a raw JSON request.
+    Msg {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
 }
 
 fn main() -> Result<()> {
-    init_logging();
     let cli = Cli::parse();
+    if let Some(Command::Msg { args }) = &cli.command {
+        return ipc::client(args);
+    }
+    init_logging();
 
     let mut event_loop: EventLoop<WayrState> = EventLoop::try_new()?;
     let display: Display<WayrState> = Display::new()?;
@@ -105,9 +130,11 @@ fn main() -> Result<()> {
         }
         _ => backend::nested::init(&mut event_loop, display, config)?,
     };
+    state.config_path = config_path.clone();
     if let Some(path) = config_path {
         state.watch_config(&event_loop.handle(), path);
     }
+    state.start_ipc(&event_loop.handle());
     state.start_splats(&event_loop.handle());
     watch_signals(&event_loop.handle())?;
 
@@ -116,6 +143,9 @@ fn main() -> Result<()> {
     tracing::info!(socket = ?state.socket_name, view = ?state.view, "listening");
 
     state.start_xwayland();
+    if cli.session {
+        state.start_session();
+    }
     state.run_startup();
     if let Some(cmd) = &cli.spawn {
         state.spawn(cmd);
@@ -135,6 +165,10 @@ fn main() -> Result<()> {
     })?;
 
     xwayland::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
+    if cli.session {
+        state.stop_session();
+    }
+    state.stop_ipc();
     tracing::info!("exiting");
     Ok(())
 }

@@ -143,7 +143,8 @@ pub fn delivered(session: &ExtImageCopyCaptureSessionV1) {
     }
 }
 
-fn toplevel_strings(window: &Window) -> (String, String) {
+/// A window's title and app id.
+pub fn toplevel_strings(window: &Window) -> (String, String) {
     window
         .toplevel()
         .map(|t| {

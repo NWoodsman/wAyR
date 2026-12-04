@@ -163,6 +163,35 @@ wayr [--backend auto|nested|drm] [--view 3d|2d] [--spawn CMD] [--config PATH]
 - **Remote:** `waypipe --video=h264 ssh host -- path/to/wAyR/scripts/run-nested.sh --spawn foot`.
   [`docs/DEV.md`](docs/DEV.md) explains why to use `--video=h264` or `--no-gpu` on NVIDIA.
 
+### As a login session
+
+`wayr-session` runs wAyR as a full session: it sets `XDG_CURRENT_DESKTOP=wAyR`, logs to
+the journal, restarts wAyR after a crash, and (through `wayr --session`) hands the
+session environment to systemd and D-Bus and starts `wayr-session.target`, so portals
+and user services work. Display managers find it as **wAyR** (`wayr.desktop`).
+
+On NixOS, with the flake as an input:
+
+```nix
+{ imports = [ wayr.nixosModules.default ]; programs.wayr.enable = true; }
+```
+
+and in home-manager, `imports = [ wayr.homeManagerModules.default ];` with
+`programs.wayr.settings` written to `~/.config/wayr/config.toml`.
+
+### Scripting
+
+`wayr msg` talks to the running compositor over `$WAYR_SOCKET` (JSON replies):
+
+```sh
+wayr msg windows            # id [rostrum, index], app_id, title, focused
+wayr msg rostrum 3          # fly to rostrum 3
+wayr msg layout row         # or cycle / free / tile
+wayr msg focus firefox      # by app id, or: wayr msg focus 2 1
+wayr msg view 2d            # toggle / 2d / 3d
+wayr msg exec foot -e htop
+```
+
 ### Configuration
 
 Copy [`docs/config.example.toml`](docs/config.example.toml) to

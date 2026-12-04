@@ -67,6 +67,10 @@ pub struct WayrState {
     pub panels: Vec<Window>,
     pub rostrums: Rostrums,
     pub config: crate::config::Config,
+    /// The config file, for reloads (`wayr msg reload`).
+    pub config_path: Option<std::path::PathBuf>,
+    /// The IPC socket (`wayr msg`), passed to programs we launch as WAYR_SOCKET.
+    pub ipc_socket: Option<std::path::PathBuf>,
     /// Keeps the config file watcher alive.
     pub config_watcher: Option<notify::RecommendedWatcher>,
     /// Windows whose `[[rule]]`s were checked (once, when they first show).
@@ -270,6 +274,8 @@ impl WayrState {
                 ..Camera::home()
             },
             config,
+            config_path: None,
+            ipc_socket: None,
             config_watcher: None,
             ruled: HashSet::new(),
             window_rostrum: HashMap::new(),
@@ -475,6 +481,9 @@ impl WayrState {
             .arg("-c")
             .arg(cmd)
             .env("WAYLAND_DISPLAY", &self.socket_name);
+        if let Some(socket) = &self.ipc_socket {
+            command.env("WAYR_SOCKET", socket);
+        }
         match &self.x_display {
             Some(display) => command.env("DISPLAY", display),
             // Not the host's X server: X11 apps would open there, outside wAyR.

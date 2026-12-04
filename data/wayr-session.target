@@ -1,0 +1,9 @@
+# Started by `wayr --session` once its socket is up (and stopped when it exits), so
+# user services that are part of graphical-session.target (portals, notification
+# daemons, polkit agents) start with the session's environment.
+[Unit]
+Description=wAyR session
+Documentation=https://github.com/NWoodsman/wAyR
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target

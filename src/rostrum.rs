@@ -109,6 +109,20 @@ impl Rostrums {
         self.layouts[slot].unwrap_or(self.default_layout)
     }
 
+    /// Set a slot's layout (IPC).
+    pub fn set_layout(&mut self, slot: usize, kind: LayoutKind) {
+        self.layouts[slot] = Some(kind);
+        if self.slots[slot].is_some() {
+            self.from_state[slot] = true;
+        }
+        self.save();
+    }
+
+    /// Whether a slot has a pose (bound at runtime or seeded by the config).
+    pub fn is_bound(&self, slot: usize) -> bool {
+        self.slots[slot].is_some()
+    }
+
     pub fn cycle_layout(&mut self, slot: usize) -> LayoutKind {
         let next = self.layout(slot).next();
         self.layouts[slot] = Some(next);

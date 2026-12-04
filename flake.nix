@@ -53,9 +53,17 @@
           nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper rustPlatform.bindgenHook ];
           buildInputs = runtimeLibs;
           doCheck = false;
+          # Session entry for display managers, its wrapper and systemd target, and the
+          # portal choice for XDG_CURRENT_DESKTOP=wAyR.
           postInstall = ''
+            install -Dm755 data/wayr-session $out/bin/wayr-session
+            install -Dm644 data/wayr.desktop $out/share/wayland-sessions/wayr.desktop
+            substituteInPlace $out/share/wayland-sessions/wayr.desktop \
+              --replace-fail "Exec=wayr-session" "Exec=$out/bin/wayr-session"
+            install -Dm644 data/wayr-session.target $out/share/systemd/user/wayr-session.target
             install -Dm644 data/wayr-portals.conf $out/share/xdg-desktop-portal/wayr-portals.conf
           '';
+          passthru.providedSessions = [ "wayr" ];
           postFixup = ''
             wrapProgram $out/bin/wayr \
               --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs} \
@@ -121,5 +129,71 @@
         };
 
         formatter = pkgs.nixpkgs-fmt;
-      });
+      }) // {
+      # NixOS: `programs.wayr.enable = true;` installs wAyR as a session for display
+      # managers, with portals (wlr for screen capture, gtk otherwise) and its systemd
+      # user target.
+      nixosModules.default = { config, lib, pkgs, ... }:
+        let cfg = config.programs.wayr;
+        in {
+          options.programs.wayr = {
+            enable = lib.mkEnableOption "wAyR, a 3D spatial Wayland compositor";
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.wayr;
+              defaultText = lib.literalExpression "wAyR's flake package";
+              description = "The wAyR package.";
+            };
+          };
+          config = lib.mkIf cfg.enable {
+            environment.systemPackages = [ cfg.package ];
+            services.displayManager.sessionPackages = [ cfg.package ];
+            systemd.packages = [ cfg.package ];
+            hardware.graphics.enable = lib.mkDefault true;
+            security.polkit.enable = lib.mkDefault true;
+            xdg.portal = {
+              enable = lib.mkDefault true;
+              wlr.enable = lib.mkDefault true;
+              extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+              configPackages = [ cfg.package ];
+            };
+          };
+        };
+
+      # home-manager: `programs.wayr.settings` becomes ~/.config/wayr/config.toml (see
+      # docs/config.example.toml); wAyR reloads it when home-manager switches.
+      homeManagerModules.default = { config, lib, pkgs, ... }:
+        let
+          cfg = config.programs.wayr;
+          toml = pkgs.formats.toml { };
+        in {
+          options.programs.wayr = {
+            enable = lib.mkEnableOption "wAyR, a 3D spatial Wayland compositor";
+            package = lib.mkOption {
+              type = lib.types.nullOr lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.wayr;
+              defaultText = lib.literalExpression "wAyR's flake package";
+              description = "The wAyR package (null when the NixOS module installs it).";
+            };
+            settings = lib.mkOption {
+              type = toml.type;
+              default = { };
+              example = lib.literalExpression ''
+                {
+                  startup.exec = [ "waybar" "mako" ];
+                  input.keyboard = { layout = "us,de"; options = "caps:escape"; };
+                  output.scale = 1.5;
+                }
+              '';
+              description = "Contents of ~/.config/wayr/config.toml.";
+            };
+          };
+          config = lib.mkIf cfg.enable {
+            home.packages = lib.optional (cfg.package != null) cfg.package;
+            xdg.configFile."wayr/config.toml" = lib.mkIf (cfg.settings != { }) {
+              source = toml.generate "wayr-config.toml" cfg.settings;
+            };
+          };
+        };
+    };
 }

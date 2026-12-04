@@ -177,7 +177,7 @@ impl WayrState {
         }
     }
 
-    fn run_action(&mut self, action: Action, slot: Option<usize>) {
+    pub fn run_action(&mut self, action: Action, slot: Option<usize>) {
         match action {
             Action::EnterInsert => {
                 if self.focused.is_some() {

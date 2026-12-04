@@ -1,0 +1,46 @@
+#!/bin/sh
+# wAyR as a login session: display managers run this through wayr.desktop; from a text
+# console, run it instead of `wayr`.
+#
+# Sets the desktop name portals and toolkits look for, logs to the journal when
+# systemd-cat exists, and restarts wAyR after a crash (at most 3 times a minute; saved
+# panels put reopened apps back in place). A normal quit (Ctrl+Alt+BackSpace,
+# `wayr msg quit`, SIGTERM) ends the session.
+export XDG_CURRENT_DESKTOP=wAyR
+export XDG_SESSION_DESKTOP=wayr
+export XDG_SESSION_TYPE=wayland
+
+# The wayr next to this script (the packaged, wrapped one), else the one on PATH.
+here=$(dirname "$0")
+if [ -n "${WAYR_BIN:-}" ]; then
+    WAYR=$WAYR_BIN
+elif [ -x "$here/wayr" ]; then
+    WAYR=$here/wayr
+else
+    WAYR=wayr
+fi
+if command -v systemd-cat >/dev/null 2>&1; then
+    run() { systemd-cat --identifier=wayr "$WAYR" --session "$@"; }
+else
+    run() { "$WAYR" --session "$@"; }
+fi
+
+crashes=""
+while :; do
+    run "$@"
+    status=$?
+    [ "$status" -eq 0 ] && exit 0
+    now=$(date +%s)
+    # Crash times within the last minute.
+    recent=""
+    for t in $crashes; do
+        [ $((now - t)) -lt 60 ] && recent="$recent $t"
+    done
+    crashes="$recent $now"
+    if [ "$(echo $crashes | wc -w)" -gt 3 ]; then
+        echo "wayr-session: wAyR crashed 4 times in a minute (status $status); giving up" >&2
+        exit "$status"
+    fi
+    echo "wayr-session: wAyR exited with status $status; restarting" >&2
+    sleep 1
+done
