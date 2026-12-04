@@ -277,6 +277,19 @@ pub fn init(
         })),
     )?;
 
+    // Explicit sync: only when asked for and the kernel driver can signal syncobjs via
+    // eventfd (the acquire blockers need it).
+    if state.config.file.drm.explicit_sync {
+        if smithay::wayland::drm_syncobj::supports_syncobj_eventfd(&fd) {
+            state.syncobj_state = Some(smithay::wayland::drm_syncobj::DrmSyncobjState::new::<
+                WayrState,
+            >(&state.display_handle, fd.clone()));
+            tracing::info!("explicit sync (linux-drm-syncobj-v1) enabled");
+        } else {
+            tracing::warn!("[drm] explicit_sync: the GPU driver lacks syncobj eventfd support");
+        }
+    }
+
     // linux-dmabuf for clients: render on our node, and prefer scanout-capable buffers.
     let feedback = DmabufFeedbackBuilder::new(render_node.dev_id(), renderer_formats.clone())
         .add_preference_tranche(

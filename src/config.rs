@@ -157,6 +157,9 @@ pub struct DrmConfig {
     pub connector: Option<String>,
     /// "WxH" or "WxH@Hz", e.g. "3840x2160@60". Default: the monitor's preferred mode.
     pub mode: Option<String>,
+    /// Offer explicit sync (linux-drm-syncobj-v1) to clients, if the GPU supports it.
+    /// Read at startup. Off by default while it's being tested.
+    pub explicit_sync: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

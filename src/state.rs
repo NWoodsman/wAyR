@@ -171,6 +171,9 @@ pub struct WayrState {
     pub session_lock_state: smithay::wayland::session_lock::SessionLockManagerState,
     pub shortcuts_inhibit_state:
         smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
+    /// linux-drm-syncobj-v1 (DRM backend, `[drm] explicit_sync`).
+    pub syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+    pub loop_handle: smithay::reexports::calloop::LoopHandle<'static, WayrState>,
     pub idle_notifier_state: smithay::wayland::idle_notify::IdleNotifierState<WayrState>,
     pub activation_state: smithay::wayland::xdg_activation::XdgActivationState,
     pub wlr_data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
@@ -334,6 +337,8 @@ impl WayrState {
             wlr_data_control_state,
             activation_state,
             idle_notifier_state,
+            syncobj_state: None,
+            loop_handle: event_loop.handle(),
             shortcuts_inhibit_state,
             lock: Default::default(),
             session_lock_state,

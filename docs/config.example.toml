@@ -149,3 +149,5 @@ fast = ["shift"]
 # device = "/dev/dri/card1"   # default: the GPU that can render and drives a monitor
 # connector = "HDMI-A-1"      # default: the first connected output
 # mode = "3840x2160@60"       # WxH or WxH@Hz; default: the monitor's preferred mode
+explicit_sync = false         # linux-drm-syncobj-v1 for clients (NVIDIA: less flicker in
+                              # games and Chromium); read at startup, experimental

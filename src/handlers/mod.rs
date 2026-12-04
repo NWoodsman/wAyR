@@ -243,3 +243,12 @@ smithay::delegate_text_input_manager!(WayrState);
 /// state) for a future 3D window switcher; nothing draws them yet.
 impl smithay::wayland::xdg_toplevel_icon::XdgToplevelIconHandler for WayrState {}
 smithay::delegate_xdg_toplevel_icon!(WayrState);
+
+/// linux-drm-syncobj-v1 (explicit sync): the global exists only on DRM with `[drm]
+/// explicit_sync`; acquire points become commit blockers (`handlers::compositor`).
+impl smithay::wayland::drm_syncobj::DrmSyncobjHandler for WayrState {
+    fn drm_syncobj_state(&mut self) -> Option<&mut smithay::wayland::drm_syncobj::DrmSyncobjState> {
+        self.syncobj_state.as_mut()
+    }
+}
+smithay::delegate_drm_syncobj!(WayrState);

@@ -563,7 +563,7 @@ xdg-activation, no text input and no decoration manager.
      window captures wait. Cursor sessions stop at once (no separate cursor image yet).
      Shared copy path: `src/protocols/capture.rs`. Tested nested: `grim` (ext output),
      `grim -T` (window), wf-recorder (wlr).
-3. **M13 Apps**: xwayland-satellite, transient/dialog placement, text-input + input
+3. **M13 Apps** ✅ (but xdg-foreign): xwayland-satellite, transient/dialog placement, text-input + input
    method, keyboard-shortcuts-inhibit, fullscreen semantics, explicit sync.
    - ✅ xwayland-satellite (`src/xwayland.rs`, `[xwayland]`): started on a free display
      when found (the flake package ships it); programs wAyR launches get `DISPLAY`.
@@ -582,7 +582,11 @@ xdg-activation, no text input and no decoration manager.
      xdg popup (floats on the panel in 3D). Globals verified; not tried with fcitx5 yet.
      Also xdg-toplevel-icon (accepted, not drawn yet): foot starts with no missing-
      protocol warnings.
-   - Next: explicit sync (DRM), xdg-foreign (portal dialogs).
+   - ✅ Explicit sync (linux-drm-syncobj-v1), DRM only and opt-in (`[drm] explicit_sync
+     = true`, needs syncobj eventfd support): acquire points block the commit until
+     signaled; smithay signals release points when the buffer is dropped. Untested on
+     hardware.
+   - Next: xdg-foreign (portal dialogs find their parent).
 4. **M14 Session** ✅: session entry and wrapper, IPC + CLI, NixOS/home-manager modules.
    - IPC (`src/ipc.rs`): `$XDG_RUNTIME_DIR/wayr-<display>.sock`, one JSON request and
      reply per line; `wayr msg windows|rostrums|focus|rostrum|bind|layout|view|exec|
