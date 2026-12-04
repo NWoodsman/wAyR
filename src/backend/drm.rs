@@ -103,6 +103,8 @@ pub struct DrmData {
     scene_commit: CommitCounter,
     /// Page flips completed since start; the first one is logged (the output is live).
     flips: u64,
+    /// dev_t of the render node (clients allocate capture dmabufs on it).
+    pub render_dev: u64,
     /// Connected libinput devices, to reconfigure on `[input]` changes.
     devices: Vec<smithay::reexports::input::Device>,
 }
@@ -271,6 +273,7 @@ pub fn init(
             scene_commit: CommitCounter::default(),
             flips: 0,
             devices: Vec::new(),
+            render_dev: render_node.dev_id() as u64,
         })),
     )?;
 
@@ -721,6 +724,7 @@ fn render(state: &mut WayrState) {
         .get_pointer()
         .map(|p| p.current_location())
         .unwrap_or_default();
+    let locked = state.lock.is_locked();
     let Backend::Drm(d) = &mut state.backend else {
         return;
     };
@@ -775,31 +779,23 @@ fn render(state: &mut WayrState) {
         d.compositor
             .render_frame(&mut d.renderer, &elements, CLEAR_COLOR, FrameFlags::DEFAULT);
     if let Ok(result) = &rendered {
-        // Screencopy: the frame's elements again, into an offscreen texture. The cursor
+        // Captures: the frame's elements again, into an offscreen texture. The cursor
         // elements come first, so leaving the cursor out is skipping them.
         let size: smithay::utils::Size<i32, smithay::utils::Physical> = d.size.into();
         let scale = d.output.current_scale().fractional_scale();
-        state.screencopy.serve(
+        state.capture.serve(
             &mut d.renderer,
             size,
+            scale,
             !result.is_empty,
+            locked,
             |renderer, target, cursor| {
                 let shown = if cursor {
                     &elements[..]
                 } else {
                     &elements[cursor_count..]
                 };
-                let mut tracker = smithay::backend::renderer::damage::OutputDamageTracker::new(
-                    size,
-                    scale,
-                    smithay::utils::Transform::Normal,
-                );
-                tracker
-                    .render_output(renderer, target, 0, shown, CLEAR_COLOR)
-                    .map_err(|e| anyhow!("{e:?}"))?
-                    .sync
-                    .wait()
-                    .map_err(|e| anyhow!("{e:?}"))
+                crate::protocols::capture::fill_from_elements(renderer, target, size, scale, shown)
             },
         );
     }

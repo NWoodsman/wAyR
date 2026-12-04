@@ -22,7 +22,7 @@ impl WayrState {
         let Some(output) = self.space.outputs().next().cloned() else {
             return;
         };
-        let hidden: Vec<Window> = match self.view {
+        let mut hidden: Vec<Window> = match self.view {
             // Only the 2D window is shown (all of them with `--view 2d` and none chosen).
             ViewMode::Desktop2D => match &self.desktop_window {
                 Some(shown) => self
@@ -42,6 +42,10 @@ impl WayrState {
                     .collect()
             }
         };
+
+        // Windows being captured keep drawing, wherever the camera is.
+        let captured = self.image_copy.captured_windows();
+        hidden.retain(|w| !captured.contains(w));
 
         self.hidden
             .retain(|w| w.toplevel().is_some_and(|t| t.alive()));

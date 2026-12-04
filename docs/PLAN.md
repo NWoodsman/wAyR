@@ -543,7 +543,7 @@ xdg-activation, no text input and no decoration manager.
    ext-idle-notify (input resets, inhibitors pause), ext-session-lock (lock surface only,
    fail closed, confirmed after a blank frame, no Ctrl+Alt+BackSpace while locked).
    Still open: DPMS off on idle (needs `wlr-output-power-management`).
-2. **M12 Capture**: wlr-screencopy then ext-image-copy-capture (output and window), the
+2. **M12 Capture** ✅: wlr-screencopy then ext-image-copy-capture (output and window), the
    portal config, so grim, wf-recorder, OBS and browser screen sharing work in both
    backends.
    - ✅ wlr-screencopy v3 (`src/protocols/screencopy.rs`): output and region, shm and
@@ -555,8 +555,14 @@ xdg-activation, no text input and no decoration manager.
    - ✅ `data/wayr-portals.conf` (installed by the flake package): wlr for
      ScreenCast/Screenshot, gtk otherwise. Takes effect once the session sets
      `XDG_CURRENT_DESKTOP=wAyR` (M14).
-   - Next: ext-image-copy-capture with toplevel sources (window capture from the panel
-     texture; captured windows count as visible).
+   - ✅ ext-image-copy-capture + ext-image-capture-source (output and toplevel sources)
+     + ext-foreign-toplevel-list (`src/protocols/image_copy.rs`). A window is captured
+     at its own resolution by rendering its surface tree alone, in 2D or 3D, on or off
+     screen; captured windows aren't throttled. Sessions advertise shm and LINEAR dmabuf
+     XRGB8888, follow window resizes, and stop when the window closes. While locked,
+     window captures wait. Cursor sessions stop at once (no separate cursor image yet).
+     Shared copy path: `src/protocols/capture.rs`. Tested nested: `grim` (ext output),
+     `grim -T` (window), wf-recorder (wlr).
 3. **M13 Apps**: xwayland-satellite, transient/dialog placement, text-input + input
    method, keyboard-shortcuts-inhibit, fullscreen semantics, explicit sync.
 4. **M14 Session**: session entry and wrapper, IPC + CLI, NixOS/home-manager modules.

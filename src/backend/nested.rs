@@ -206,6 +206,8 @@ enum Presentation {
 const MAX_SHM_BUFFERS: usize = 3;
 
 pub struct NestedData {
+    /// dev_t of our render node (clients allocate capture dmabufs on it).
+    pub render_dev: u64,
     conn: Connection,
     queue: EventQueue<HostState>,
     qh: QueueHandle<HostState>,
@@ -478,6 +480,7 @@ pub fn init(
         display,
         config,
         Backend::Nested(Box::new(NestedData {
+            render_dev: node.dev_id() as u64,
             conn,
             queue,
             qh,
@@ -846,15 +849,18 @@ fn render(state: &mut WayrState, force_commit: bool) {
                 }
             }
         };
-        // Screencopy: the finished host buffer (cursor included: it's drawn in).
+        // Captures: the finished host buffer (cursor included: it's drawn in).
         let damaged = damage.as_ref().is_some_and(|d| !d.is_empty());
         let size = smithay::utils::Size::<i32, smithay::utils::Physical>::from(data.size);
-        state.screencopy.serve(
+        let scale = data.output.current_scale().fractional_scale();
+        state.capture.serve(
             &mut data.renderer,
             size,
+            scale,
             damaged,
+            state.lock.is_locked(),
             |renderer, dst, _cursor| {
-                crate::protocols::screencopy::fill_from_dmabuf(renderer, dst, size, &host_dmabuf)
+                crate::protocols::capture::fill_from_dmabuf(renderer, dst, size, &host_dmabuf)
             },
         );
         let changed = damaged || force_commit;

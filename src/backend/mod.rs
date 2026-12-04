@@ -61,6 +61,14 @@ impl Backend {
         }
     }
 
+    /// dev_t of the render node, for capture dmabufs.
+    pub fn render_dev(&self) -> u64 {
+        match self {
+            Backend::Nested(data) => data.render_dev,
+            Backend::Drm(data) => data.render_dev,
+        }
+    }
+
     /// Ctrl+Alt+Fn: switch virtual terminals (standalone only).
     pub fn change_vt(&mut self, vt: i32) {
         if let Backend::Drm(data) = self {

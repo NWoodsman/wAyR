@@ -122,6 +122,7 @@ fn main() -> Result<()> {
         state.space.refresh();
         state.popups.cleanup();
         state.refresh_foreign_toplevels();
+        state.refresh_image_copy();
         state.refresh_workspaces();
         state.sync_panel_store();
         state.backend.flush();
