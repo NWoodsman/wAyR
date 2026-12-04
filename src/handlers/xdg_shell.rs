@@ -48,11 +48,39 @@ impl XdgShellHandler for WayrState {
         self.focus_window(Some(&window));
         // A window opened from 2D (a dialog, a new terminal) is shown in its place.
         if self.desktop_window.is_some() {
+            self.leave_fullscreen_unless(&window);
             self.desktop_window = Some(window);
         }
     }
 
+    fn fullscreen_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
+    ) {
+        if let Some(window) = self.window_for_toplevel(&surface) {
+            self.set_fullscreen(&window, true);
+        } else if surface.is_initial_configure_sent() {
+            // Not one of our panels: the protocol still wants a configure in reply.
+            surface.send_configure();
+        }
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_for_toplevel(&surface) {
+            self.set_fullscreen(&window, false);
+        }
+    }
+
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        if self
+            .fullscreen
+            .as_ref()
+            .and_then(|w| w.toplevel())
+            .is_some_and(|t| t == &surface)
+        {
+            self.fullscreen = None;
+        }
         self.panels
             .retain(|w| w.toplevel().is_some_and(|t| t != &surface));
         self.window_rostrum
@@ -146,6 +174,14 @@ delegate_xdg_shell!(WayrState);
 
 impl WayrState {
     /// The whole output in global coordinates: the 3D view and the host pointer's space.
+    /// The panel of an xdg toplevel.
+    pub fn window_for_toplevel(&self, surface: &ToplevelSurface) -> Option<Window> {
+        self.panels
+            .iter()
+            .find(|w| w.toplevel().is_some_and(|t| t == surface))
+            .cloned()
+    }
+
     pub fn output_area(&self) -> Option<Rectangle<i32, Logical>> {
         let output = self.space.outputs().next()?;
         self.space.output_geometry(output)

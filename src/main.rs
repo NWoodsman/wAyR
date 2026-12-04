@@ -14,6 +14,7 @@ mod scene;
 mod splat;
 mod state;
 mod visibility;
+mod xwayland;
 
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
@@ -113,6 +114,7 @@ fn main() -> Result<()> {
     state.view = cli.view;
     tracing::info!(socket = ?state.socket_name, view = ?state.view, "listening");
 
+    state.start_xwayland();
     state.run_startup();
     if let Some(cmd) = &cli.spawn {
         state.spawn(cmd);
@@ -131,6 +133,7 @@ fn main() -> Result<()> {
         }
     })?;
 
+    xwayland::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
     tracing::info!("exiting");
     Ok(())
 }

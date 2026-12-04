@@ -82,6 +82,11 @@ impl WayrState {
         if self.view != ViewMode::Desktop2D {
             return;
         }
+        // Fullscreen only exists in 2D.
+        if let Some(window) = self.fullscreen.take() {
+            self.fullscreen_entered_2d = false;
+            self.apply_window_size(&window);
+        }
         self.view = ViewMode::Space3D;
         self.desktop_window = None;
         // An oversized window was shown at the screen size; it grows back in 3D.
@@ -133,5 +138,65 @@ impl WayrState {
             yaw,
             pitch,
         })
+    }
+
+    /// `xdg_toplevel.set_fullscreen` / `unset_fullscreen`. Fullscreen is 2D over the whole
+    /// output with the HUD hidden (direct scanout on DRM when the hardware allows). It is
+    /// entered at once, without a fly-in: the window changes size anyway.
+    pub fn set_fullscreen(&mut self, window: &Window, on: bool) {
+        if !self.panels.contains(window) {
+            return;
+        }
+        if !on {
+            if self.fullscreen.as_ref() != Some(window) {
+                return;
+            }
+            tracing::info!(id = ?self.window_id(window), "leaving fullscreen");
+            self.fullscreen = None;
+            self.apply_window_size(window);
+            if std::mem::take(&mut self.fullscreen_entered_2d)
+                && self.desktop_window.as_ref() == Some(window)
+            {
+                self.exit_2d();
+            }
+            self.scene_dirty = true;
+            return;
+        }
+        if self.fullscreen.as_ref() == Some(window) {
+            return;
+        }
+        tracing::info!(id = ?self.window_id(window), "fullscreen");
+        self.leave_fullscreen_unless(window);
+        self.fullscreen = Some(window.clone());
+        self.end_fill_2d();
+        self.apply_window_size(window);
+        self.focus_window(Some(window));
+        match self.view {
+            ViewMode::Desktop2D => {
+                self.desktop_window = Some(window.clone());
+            }
+            ViewMode::Space3D => {
+                self.fullscreen_entered_2d = true;
+                self.pending_fill = None;
+                self.return_2d = Some(Return2d {
+                    pose: Pose::of(&self.camera),
+                    mode: self.input_mode,
+                });
+                self.pending_2d = Some(window.clone());
+                self.finish_enter_2d();
+            }
+        }
+        self.scene_dirty = true;
+    }
+
+    /// Another window is about to be shown in 2D: the fullscreen one (if different)
+    /// goes back to its normal size.
+    pub fn leave_fullscreen_unless(&mut self, window: &Window) {
+        if let Some(fs) = self.fullscreen.clone()
+            && fs != *window
+        {
+            self.fullscreen = None;
+            self.apply_window_size(&fs);
+        }
     }
 }

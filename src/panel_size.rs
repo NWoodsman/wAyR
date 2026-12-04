@@ -85,6 +85,16 @@ impl WayrState {
         scaled(area.size, self.panel_factor(window))
     }
 
+    /// Where the window is sized and placed: the whole output when fullscreen, else the
+    /// usable area.
+    pub fn window_area(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        if self.fullscreen.as_ref() == Some(window) {
+            self.output_area()
+        } else {
+            self.usable_area()
+        }
+    }
+
     /// Whether the window's own size fits the usable area (shown as-is in 2D).
     pub fn fits_screen(&self, window: &Window) -> bool {
         let (w, h) = self.panel_factor(window);
@@ -94,20 +104,30 @@ impl WayrState {
     /// Configure the window to `window_size` and place it for 2D. Call after any change
     /// of its factor, the usable area, or `fill_2d`.
     pub fn apply_window_size(&mut self, window: &Window) {
-        let Some(area) = self.usable_area() else {
+        let fullscreen = self.fullscreen.as_ref() == Some(window);
+        let Some(area) = self.window_area(window) else {
             return;
         };
-        let size = self.window_size(window, area);
+        let size = if fullscreen {
+            area.size
+        } else {
+            self.window_size(window, area)
+        };
         if let Some(toplevel) = window.toplevel() {
-            let full = size == area.size;
+            let full = size == area.size && !fullscreen;
             // Maximized at the usable area; any other size is "tiled" on every side.
             // Either way clients draw no shadows or resize margins outside the window and
             // take the exact size (foot doesn't round to whole cells), so the panel and
             // its border hug the visible window.
             toplevel.with_pending_state(|state| {
                 state.size = Some(size);
-                let (max, tiled) = if full { (true, false) } else { (false, true) };
+                let (max, tiled) = match (fullscreen, full) {
+                    (true, _) => (false, false),
+                    (false, true) => (true, false),
+                    (false, false) => (false, true),
+                };
                 for (s, on) in [
+                    (xdg_toplevel::State::Fullscreen, fullscreen),
                     (xdg_toplevel::State::Maximized, max),
                     (xdg_toplevel::State::TiledLeft, tiled),
                     (xdg_toplevel::State::TiledRight, tiled),
@@ -130,7 +150,7 @@ impl WayrState {
 
     /// Map the window where 2D shows it, for `size` (the committed size once known).
     pub fn place_window(&mut self, window: &Window, size: Size<i32, Logical>) {
-        let Some(area) = self.usable_area() else {
+        let Some(area) = self.window_area(window) else {
             return;
         };
         let loc = centered(area, size);

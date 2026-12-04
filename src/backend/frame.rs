@@ -59,6 +59,7 @@ pub fn overlay_elements(
     cursor: &mut Cursor,
     space: &Space<Window>,
     desktop_window: Option<&Window>,
+    fullscreen: Option<&Window>,
     pointer_pos: Point<f64, Logical>,
     inputs: Option<&SceneInputs>,
     lock: &crate::handlers::session_lock::LockState,
@@ -97,11 +98,14 @@ pub fn overlay_elements(
         ));
         return (elements, cursor_count);
     }
-    elements.extend(layer_elements(
-        renderer,
-        output,
-        &[WlrLayer::Overlay, WlrLayer::Top],
-    ));
+    // Fullscreen: no HUD (only the overlay layer stays above the window).
+    let fullscreen = fullscreen.is_some() && fullscreen == desktop_window;
+    let upper: &[WlrLayer] = if fullscreen {
+        &[WlrLayer::Overlay]
+    } else {
+        &[WlrLayer::Overlay, WlrLayer::Top]
+    };
+    elements.extend(layer_elements(renderer, output, upper));
     // Only the shown window: every window shares the same position in the Space.
     let windows: Vec<&Window> = match desktop_window {
         Some(w) => vec![w],
@@ -119,11 +123,13 @@ pub fn overlay_elements(
             1.0,
         ));
     }
-    elements.extend(layer_elements(
-        renderer,
-        output,
-        &[WlrLayer::Bottom, WlrLayer::Background],
-    ));
+    if !fullscreen {
+        elements.extend(layer_elements(
+            renderer,
+            output,
+            &[WlrLayer::Bottom, WlrLayer::Background],
+        ));
+    }
     (elements, cursor_count)
 }
 

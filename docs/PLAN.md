@@ -565,6 +565,15 @@ xdg-activation, no text input and no decoration manager.
      `grim -T` (window), wf-recorder (wlr).
 3. **M13 Apps**: xwayland-satellite, transient/dialog placement, text-input + input
    method, keyboard-shortcuts-inhibit, fullscreen semantics, explicit sync.
+   - ✅ xwayland-satellite (`src/xwayland.rs`, `[xwayland]`): started on a free display
+     when found (the flake package ships it); programs wAyR launches get `DISPLAY`.
+     Tested with xeyes.
+   - ✅ keyboard-shortcuts-inhibit: granted; in Insert and 2D the focused window then
+     gets every key (our bindings too) except Super+Escape, which toggles it.
+   - ✅ Fullscreen: 2D over the whole output, HUD hidden, entered instantly from 3D;
+     unfullscreen returns to 3D if fullscreen entered 2D. Alt+F, switching windows,
+     and closing leave it. Tested with `foot -F`.
+   - Next: dialog placement, text-input + input method, explicit sync.
 4. **M14 Session**: session entry and wrapper, IPC + CLI, NixOS/home-manager modules.
 
 Reference implementations to borrow from: smithay's `anvil`, **niri** (smithay-based;

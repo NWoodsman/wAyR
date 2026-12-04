@@ -165,6 +165,7 @@ impl WayrState {
         tracing::info!(id = ?self.window_id(window), by, "window activated");
         self.focus_window(Some(window));
         if self.view == ViewMode::Desktop2D {
+            self.leave_fullscreen_unless(window);
             self.desktop_window = Some(window.clone());
             self.scene_dirty = true;
             return;

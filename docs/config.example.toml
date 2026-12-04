@@ -50,6 +50,12 @@ scale = 1.0              # apps draw this much bigger (HiDPI); 1.5, 2 etc. for a
 exec = []
 # exec = ["waybar", "mako", "swayidle -w timeout 300 'swaylock -f' before-sleep 'swaylock -f'"]
 
+# X11 apps through xwayland-satellite (read at startup). Programs wAyR launches get
+# DISPLAY; others need it set by hand.
+[xwayland]
+# enable = true               # default: on when the binary is found
+path = "xwayland-satellite"   # a name on PATH, or a path
+
 [input.keyboard]
 # layout = "us,de"            # unset XKB fields fall back to XKB_DEFAULT_*, then "us"
 # variant = ""

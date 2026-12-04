@@ -735,6 +735,7 @@ fn render(state: &mut WayrState) {
         &mut state.cursor,
         &state.space,
         state.desktop_window.as_ref(),
+        state.fullscreen.as_ref(),
         pointer_pos,
         inputs.as_ref(),
         &state.lock,

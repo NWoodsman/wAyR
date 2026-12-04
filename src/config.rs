@@ -31,6 +31,26 @@ pub struct ConfigFile {
     pub output: OutputConfig,
     pub startup: StartupConfig,
     pub input: InputConfig,
+    pub xwayland: XwaylandConfig,
+}
+
+/// X11 apps through xwayland-satellite.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct XwaylandConfig {
+    /// Unset: on when the binary is found.
+    pub enable: Option<bool>,
+    /// The binary: a name looked up on PATH, or a path.
+    pub path: String,
+}
+
+impl Default for XwaylandConfig {
+    fn default() -> Self {
+        Self {
+            enable: None,
+            path: "xwayland-satellite".into(),
+        }
+    }
 }
 
 /// Programs started once, when the compositor is up (not again on config reload).
@@ -862,6 +882,9 @@ impl crate::state::WayrState {
         }
         let rescale = config.output_scale != self.config.output_scale;
         let input_changed = config.file.input != self.config.file.input;
+        if config.file.xwayland != self.config.file.xwayland {
+            tracing::info!("[xwayland] is read at startup; restart to change it");
+        }
         if config.file.startup.exec != self.config.file.startup.exec {
             tracing::info!("[startup] runs once; restart to run the new list");
         }

@@ -49,6 +49,8 @@ pub struct PopupGeom {
 pub struct WayrState {
     pub start_time: Instant,
     pub socket_name: OsString,
+    /// `DISPLAY` of our xwayland-satellite, passed to programs we launch.
+    pub x_display: Option<String>,
     pub display_handle: DisplayHandle,
     pub loop_signal: LoopSignal,
 
@@ -79,6 +81,10 @@ pub struct WayrState {
     pub layout_cache: Vec<(Window, PanelGeom)>,
     /// Desktop2D: the window shown, the one being flown to, and what to restore after.
     pub desktop_window: Option<Window>,
+    /// The fullscreen window (shown in 2D over the whole output, HUD hidden), and
+    /// whether going fullscreen is what entered 2D (so leaving it returns to 3D).
+    pub fullscreen: Option<Window>,
+    pub fullscreen_entered_2d: bool,
     pub pending_2d: Option<Window>,
     pub return_2d: Option<crate::desktop2d::Return2d>,
     /// Something visible changed since the last presented 3D frame.
@@ -157,6 +163,8 @@ pub struct WayrState {
     /// ext-session-lock: locked, and the locker's surface.
     pub lock: crate::handlers::session_lock::LockState,
     pub session_lock_state: smithay::wayland::session_lock::SessionLockManagerState,
+    pub shortcuts_inhibit_state:
+        smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
     pub idle_notifier_state: smithay::wayland::idle_notify::IdleNotifierState<WayrState>,
     pub activation_state: smithay::wayland::xdg_activation::XdgActivationState,
     pub wlr_data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
@@ -203,6 +211,10 @@ impl WayrState {
             );
         let session_lock_state =
             smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(&dh, |_| true);
+        let shortcuts_inhibit_state =
+            smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState::new::<Self>(
+                &dh,
+            );
         let idle_notifier_state =
             smithay::wayland::idle_notify::IdleNotifierState::new(&dh, event_loop.handle());
         let activation_state =
@@ -233,6 +245,7 @@ impl WayrState {
         Ok(Self {
             start_time: Instant::now(),
             socket_name,
+            x_display: None,
             display_handle: dh,
             loop_signal: event_loop.get_signal(),
             backend,
@@ -258,6 +271,8 @@ impl WayrState {
             tweens: HashMap::new(),
             layout_cache: Vec::new(),
             desktop_window: None,
+            fullscreen: None,
+            fullscreen_entered_2d: false,
             pending_2d: None,
             return_2d: None,
             scene_dirty: true,
@@ -305,6 +320,7 @@ impl WayrState {
             wlr_data_control_state,
             activation_state,
             idle_notifier_state,
+            shortcuts_inhibit_state,
             lock: Default::default(),
             session_lock_state,
             seat,
@@ -320,14 +336,23 @@ impl WayrState {
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         use smithay::wayland::shell::wlr_layer::Layer;
-        if let Some(hit) = self.layer_surface_under(pos, &[Layer::Overlay, Layer::Top]) {
+        let fullscreen = self.fullscreen.is_some() && self.fullscreen == self.desktop_window;
+        let upper: &[Layer] = if fullscreen {
+            &[Layer::Overlay]
+        } else {
+            &[Layer::Overlay, Layer::Top]
+        };
+        if let Some(hit) = self.layer_surface_under(pos, upper) {
             return Some(hit);
         }
         // Windows only take input inside the usable area: a client's invisible resize
         // borders (foot's CSD) reach outside it, over a bottom-layer bar like Waybar.
-        let in_area = self
-            .usable_area()
-            .is_some_and(|area| area.to_f64().contains(pos));
+        let area = if fullscreen {
+            self.output_area()
+        } else {
+            self.usable_area()
+        };
+        let in_area = area.is_some_and(|area| area.to_f64().contains(pos));
         // In 2D only the shown window is there (the others share its position).
         let under = match &self.desktop_window {
             _ if !in_area => None,
@@ -347,7 +372,11 @@ impl WayrState {
                     .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
                     .map(|(s, p)| (s, (p + location).to_f64()))
             })
-            .or_else(|| self.layer_surface_under(pos, &[Layer::Bottom, Layer::Background]))
+            .or_else(|| {
+                (!fullscreen)
+                    .then(|| self.layer_surface_under(pos, &[Layer::Bottom, Layer::Background]))
+                    .flatten()
+            })
     }
 
     /// The topmost surface of the given layers (front to back) under `pos` (global).
@@ -442,11 +471,17 @@ impl WayrState {
     /// Run a command through the shell, as a client of this compositor. A thread waits
     /// for it, so it doesn't linger as a zombie after it exits.
     pub fn spawn(&self, cmd: &str) {
-        let child = std::process::Command::new("sh")
+        let mut command = std::process::Command::new("sh");
+        command
             .arg("-c")
             .arg(cmd)
-            .env("WAYLAND_DISPLAY", &self.socket_name)
-            .spawn();
+            .env("WAYLAND_DISPLAY", &self.socket_name);
+        match &self.x_display {
+            Some(display) => command.env("DISPLAY", display),
+            // Not the host's X server: X11 apps would open there, outside wAyR.
+            None => command.env_remove("DISPLAY"),
+        };
+        let child = command.spawn();
         let mut child = match child {
             Ok(child) => child,
             Err(err) => {

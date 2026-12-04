@@ -242,6 +242,28 @@ impl WayrState {
             self.forwarded_keys.insert(code);
             return KeyAction::Forward;
         }
+        // keyboard-shortcuts-inhibit (VMs, remote desktops): in Insert and 2D the focused
+        // window gets every key, our bindings included, except Super+Escape, which
+        // toggles the inhibitor.
+        let typing = !(self.view == ViewMode::Space3D && self.input_mode == InputMode::Navigate);
+        if typing && let Some(inhibitor) = self.focused_inhibitor() {
+            let escape =
+                modifiers.logo && !modifiers.ctrl && !modifiers.alt && sym == Some(Keysym::Escape);
+            if escape {
+                if inhibitor.is_active() {
+                    tracing::info!("Super+Escape: shortcuts inhibitor paused");
+                    inhibitor.inactivate();
+                } else {
+                    tracing::info!("Super+Escape: shortcuts inhibitor resumed");
+                    inhibitor.activate();
+                }
+                return KeyAction::Intercept;
+            }
+            if inhibitor.is_active() {
+                self.forwarded_keys.insert(code);
+                return KeyAction::Forward;
+            }
+        }
         let bindings = &self.config.bindings;
         let table = match (self.view, self.input_mode) {
             (ViewMode::Desktop2D, _) => &bindings.desktop2d,
@@ -687,5 +709,16 @@ impl WayrState {
     /// Any user input: resets ext-idle-notify timers (swayidle, hypridle).
     fn note_activity(&mut self) {
         self.idle_notifier_state.notify_activity(&self.seat);
+    }
+}
+
+impl WayrState {
+    /// The keyboard-shortcuts inhibitor of the surface with keyboard focus, if any.
+    fn focused_inhibitor(
+        &self,
+    ) -> Option<smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitor> {
+        use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        self.seat.keyboard_shortcuts_inhibitor_for_surface(&focus)
     }
 }

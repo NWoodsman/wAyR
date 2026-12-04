@@ -43,7 +43,8 @@
 
         # `nix run github:NWoodsman/wAyR -- --spawn foot`: a release build, wrapped so it
         # finds EGL/GLES (dlopen()ed; the NixOS driver comes from /run/opengl-driver
-        # through libglvnd) and a cursor theme.
+        # through libglvnd), a cursor theme, and xwayland-satellite (after the user's own
+        # PATH) for X11 apps.
         wayr = rustPlatform.buildRustPackage {
           pname = "wayr";
           version = "0.1.0";
@@ -60,7 +61,8 @@
               --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs} \
               --suffix XCURSOR_PATH : ${pkgs.adwaita-icon-theme}/share/icons \
               --set-default XCURSOR_THEME Adwaita \
-              --set-default XCURSOR_SIZE 24
+              --set-default XCURSOR_SIZE 24 \
+              --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.xwayland-satellite pkgs.xwayland ]}
           '';
           meta.mainProgram = "wayr";
         };
@@ -96,6 +98,7 @@
             mesa-demos # eglinfo / es2gears
             openssl # TLS cert for scripts/dev-remote.sh (weston RDP)
             adwaita-icon-theme # xcursor theme for the compositor-drawn cursor
+            xwayland-satellite # X11 apps ([xwayland])
           ];
 
           buildInputs = runtimeLibs;

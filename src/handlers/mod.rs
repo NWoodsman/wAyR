@@ -152,6 +152,25 @@ impl smithay::wayland::idle_inhibit::IdleInhibitHandler for WayrState {
 }
 smithay::delegate_idle_inhibit!(WayrState);
 
+/// keyboard-shortcuts-inhibit: granted at once; see `classify_key` for its effect and the
+/// Super+Escape escape hatch.
+impl smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitHandler for WayrState {
+    fn keyboard_shortcuts_inhibit_state(
+        &mut self,
+    ) -> &mut smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState {
+        &mut self.shortcuts_inhibit_state
+    }
+
+    fn new_inhibitor(
+        &mut self,
+        inhibitor: smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitor,
+    ) {
+        tracing::info!("keyboard shortcuts inhibited by a client (Super+Escape toggles)");
+        inhibitor.activate();
+    }
+}
+smithay::delegate_keyboard_shortcuts_inhibit!(WayrState);
+
 /// ext-idle-notify: idle timers for swayidle/hypridle, fed by `note_activity` (input) and
 /// paused while an idle inhibitor is active.
 impl smithay::wayland::idle_notify::IdleNotifierHandler for WayrState {
