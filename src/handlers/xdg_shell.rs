@@ -46,10 +46,27 @@ impl XdgShellHandler for WayrState {
         tracing::info!(id = ?self.window_id(&window), "window mapped (rostrum, index)");
         self.scene_dirty = true;
         self.focus_window(Some(&window));
-        // A window opened from 2D (a dialog, a new terminal) is shown in its place.
+        // A window opened from 2D (a new terminal) is shown in its place; a dialog joins
+        // its parent once it names it (`parent_changed`).
         if self.desktop_window.is_some() {
             self.leave_fullscreen_unless(&window);
             self.desktop_window = Some(window);
+        }
+    }
+
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        let Some(window) = self.window_for_toplevel(&surface) else {
+            return;
+        };
+        self.scene_dirty = true;
+        // A dialog keeps its own size; a window that stops being one gets a panel's.
+        self.apply_window_size(&window);
+        // In 2D, a dialog is shown over its family instead of in place of it.
+        if self.desktop_window.as_ref() == Some(&window) {
+            let root = self.root_window(&window);
+            if root != window {
+                self.desktop_window = Some(root);
+            }
         }
     }
 
@@ -86,13 +103,28 @@ impl XdgShellHandler for WayrState {
         self.window_rostrum
             .retain(|w, _| w.toplevel().is_some_and(|t| t != &surface));
         self.scene_dirty = true;
+        self.modal.retain(|t| t != &surface);
+        // A closed dialog hands focus (and 2D) back to its parent.
+        let parent = surface.parent().and_then(|p| {
+            self.panels
+                .iter()
+                .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &p))
+                .cloned()
+        });
         let was_shown = self
             .desktop_window
             .as_ref()
             .and_then(|w| w.toplevel())
             .is_some_and(|t| t == &surface);
         if was_shown {
-            self.exit_2d();
+            match &parent {
+                Some(p) => self.desktop_window = Some(self.root_window(p)),
+                None => self.exit_2d(),
+            }
+        }
+        if let Some(parent) = parent {
+            self.focus_window(Some(&parent));
+            return;
         }
         let was_focused = self
             .focused
@@ -173,7 +205,6 @@ impl XdgShellHandler for WayrState {
 delegate_xdg_shell!(WayrState);
 
 impl WayrState {
-    /// The whole output in global coordinates: the 3D view and the host pointer's space.
     /// The panel of an xdg toplevel.
     pub fn window_for_toplevel(&self, surface: &ToplevelSurface) -> Option<Window> {
         self.panels
@@ -182,6 +213,7 @@ impl WayrState {
             .cloned()
     }
 
+    /// The whole output in global coordinates: the 3D view and the host pointer's space.
     pub fn output_area(&self) -> Option<Rectangle<i32, Logical>> {
         let output = self.space.outputs().next()?;
         self.space.output_geometry(output)
@@ -217,6 +249,9 @@ impl WayrState {
     /// Raise a window, give it keyboard focus, and mark it activated (others deactivated).
     /// In 3D this is the panel with the orange border.
     pub fn focus_window(&mut self, window: Option<&Window>) {
+        // A modal dialog takes the keyboard whenever its parent would.
+        let target = window.map(|w| self.focus_target(w));
+        let window = target.as_ref();
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
         self.focused = window.cloned();
         self.scene_dirty = true;

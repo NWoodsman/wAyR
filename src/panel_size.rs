@@ -104,6 +104,32 @@ impl WayrState {
     /// Configure the window to `window_size` and place it for 2D. Call after any change
     /// of its factor, the usable area, or `fill_2d`.
     pub fn apply_window_size(&mut self, window: &Window) {
+        // Dialogs choose their own size (see `dialogs`).
+        if self.parent_window(window).is_some() {
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.with_pending_state(|state| {
+                    state.size = None;
+                    for s in [
+                        xdg_toplevel::State::Maximized,
+                        xdg_toplevel::State::Fullscreen,
+                        xdg_toplevel::State::TiledLeft,
+                        xdg_toplevel::State::TiledRight,
+                        xdg_toplevel::State::TiledTop,
+                        xdg_toplevel::State::TiledBottom,
+                    ] {
+                        state.states.unset(s);
+                    }
+                });
+                if toplevel.is_initial_configure_sent() {
+                    toplevel.send_pending_configure();
+                }
+            }
+            tracing::debug!("dialog keeps its own size");
+            // Unknown until its first commit: map it anyway (re-centered on commit).
+            let size = window.geometry().size;
+            self.place_window(window, Size::from((size.w.max(1), size.h.max(1))));
+            return;
+        }
         let fullscreen = self.fullscreen.as_ref() == Some(window);
         let Some(area) = self.window_area(window) else {
             return;

@@ -37,6 +37,8 @@ impl WayrState {
             tracing::info!("no focused window for 2D");
             return;
         };
+        // A dialog's family is shown together: frame the root.
+        let window = self.root_window(&window);
         // Oversized: resize to the screen first; `tick` calls back when it has.
         if self.begin_fill_2d(&window) {
             return;

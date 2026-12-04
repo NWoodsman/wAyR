@@ -725,6 +725,7 @@ fn render(state: &mut WayrState) {
         .map(|p| p.current_location())
         .unwrap_or_default();
     let locked = state.lock.is_locked();
+    let shown_2d = state.shown_2d();
     let Backend::Drm(d) = &mut state.backend else {
         return;
     };
@@ -735,6 +736,7 @@ fn render(state: &mut WayrState) {
         &mut state.cursor,
         &state.space,
         state.desktop_window.as_ref(),
+        &shown_2d,
         state.fullscreen.as_ref(),
         pointer_pos,
         inputs.as_ref(),

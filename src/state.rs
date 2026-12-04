@@ -84,6 +84,8 @@ pub struct WayrState {
     /// The fullscreen window (shown in 2D over the whole output, HUD hidden), and
     /// whether going fullscreen is what entered 2D (so leaving it returns to 3D).
     pub fullscreen: Option<Window>,
+    /// Toplevels marked modal (xdg-dialog-v1).
+    pub modal: Vec<smithay::wayland::shell::xdg::ToplevelSurface>,
     pub fullscreen_entered_2d: bool,
     pub pending_2d: Option<Window>,
     pub return_2d: Option<crate::desktop2d::Return2d>,
@@ -188,6 +190,7 @@ impl WayrState {
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
         smithay::wayland::shell::xdg::decoration::XdgDecorationState::new::<Self>(&dh);
+        smithay::wayland::shell::xdg::dialog::XdgDialogState::new::<Self>(&dh);
         crate::handlers::scale::init_globals(&dh);
         let foreign_toplevels = crate::protocols::foreign_toplevel::ForeignToplevelState::new(&dh);
         let workspaces = crate::protocols::workspace::WorkspaceState::new(&dh);
@@ -272,6 +275,7 @@ impl WayrState {
             layout_cache: Vec::new(),
             desktop_window: None,
             fullscreen: None,
+            modal: Vec::new(),
             fullscreen_entered_2d: false,
             pending_2d: None,
             return_2d: None,
@@ -353,23 +357,14 @@ impl WayrState {
             self.usable_area()
         };
         let in_area = area.is_some_and(|area| area.to_f64().contains(pos));
-        // In 2D only the shown window is there (the others share its position).
-        let under = match &self.desktop_window {
-            _ if !in_area => None,
-            Some(w) => self
-                .space
-                .element_location(w)
-                .filter(|loc| {
-                    w.bbox_with_popups()
-                        .contains((pos - loc.to_f64()).to_i32_round())
-                })
-                .map(|loc| (w, loc)),
-            None => self.space.element_under(pos),
-        };
-        under
-            .and_then(|(window, location)| {
-                window
-                    .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
+        // In 2D only the shown window and its dialogs are there (the others share their
+        // position), front to back.
+        let shown = if in_area { self.shown_2d() } else { Vec::new() };
+        shown
+            .iter()
+            .find_map(|w| {
+                let location = self.space.element_location(w)?;
+                w.surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
                     .map(|(s, p)| (s, (p + location).to_f64()))
             })
             .or_else(|| {

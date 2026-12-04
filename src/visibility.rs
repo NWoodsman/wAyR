@@ -25,12 +25,14 @@ impl WayrState {
         let mut hidden: Vec<Window> = match self.view {
             // Only the 2D window is shown (all of them with `--view 2d` and none chosen).
             ViewMode::Desktop2D => match &self.desktop_window {
-                Some(shown) => self
-                    .panels
-                    .iter()
-                    .filter(|w| *w != shown)
-                    .cloned()
-                    .collect(),
+                Some(_) => {
+                    let shown = self.shown_2d();
+                    self.panels
+                        .iter()
+                        .filter(|w| !shown.contains(w))
+                        .cloned()
+                        .collect()
+                }
                 None => Vec::new(),
             },
             ViewMode::Space3D => {

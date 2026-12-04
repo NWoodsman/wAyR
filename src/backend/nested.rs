@@ -727,6 +727,7 @@ fn render(state: &mut WayrState, force_commit: bool) {
         state.scene_dirty = false;
         frame::SceneInputs::gather(state)
     });
+    let shown_2d = state.shown_2d();
     let Backend::Nested(data) = &mut state.backend else {
         return;
     };
@@ -768,6 +769,7 @@ fn render(state: &mut WayrState, force_commit: bool) {
         &mut state.cursor,
         &state.space,
         state.desktop_window.as_ref(),
+        &shown_2d,
         state.fullscreen.as_ref(),
         pointer_pos,
         inputs.as_ref(),

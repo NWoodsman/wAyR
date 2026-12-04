@@ -2,6 +2,7 @@ mod backend;
 mod config;
 mod cursor;
 mod desktop2d;
+mod dialogs;
 mod handlers;
 mod input;
 mod layout;

@@ -165,6 +165,8 @@ impl WayrState {
                 .panels
                 .iter()
                 .filter(|w| self.rostrum_of(w) == slot)
+                // Dialogs float in front of their parent instead (below).
+                .filter(|w| self.parent_window(w).is_none())
                 // The window geometry, not the bbox: client shadows and invisible resize
                 // margins outside it aren't part of the panel (or its border).
                 .map(|w| (w.clone(), w.geometry()))
@@ -264,6 +266,49 @@ impl WayrState {
                     },
                 ));
             }
+        }
+
+        // Dialogs: centered in front of their parent, parents first.
+        let mut children: Vec<(usize, Window)> = self
+            .panels
+            .iter()
+            .filter(|w| self.parent_window(w).is_some())
+            .map(|w| (self.dialog_depth(w), w.clone()))
+            .collect();
+        children.sort_by_key(|(depth, _)| *depth);
+        for (depth, window) in children {
+            let bbox = window.geometry();
+            if bbox.size.w <= 0 || bbox.size.h <= 0 {
+                continue;
+            }
+            let Some(parent) = self.parent_window(&window) else {
+                continue;
+            };
+            let Some(pg) = out.iter().find(|(w, _)| *w == parent).map(|(_, g)| *g) else {
+                continue;
+            };
+            // It belongs to its parent's rostrum (taskbar ids, workspaces).
+            let slot = self.rostrum_of(&parent);
+            self.window_rostrum.insert(window.clone(), slot);
+            let ppm = pg.ppm();
+            let size = (bbox.size.w as f32, bbox.size.h as f32);
+            let parent_center = (
+                pg.origin_px.0 as f32 + pg.size_px.0 as f32 / 2.0,
+                pg.origin_px.1 as f32 + pg.size_px.1 as f32 / 2.0,
+            );
+            let loc = (parent_center.0 - size.0 / 2.0, parent_center.1 - size.1 / 2.0);
+            let lift = crate::dialogs::DIALOG_LIFT_M * depth as f32;
+            let pose = pg.sub_pose(loc, size, lift);
+            self.placements.remove(&window);
+            out.push((
+                window,
+                PanelGeom {
+                    pose,
+                    size_m: (size.0 / ppm, size.1 / ppm),
+                    size_px: (bbox.size.w, bbox.size.h),
+                    origin_px: (bbox.loc.x, bbox.loc.y),
+                },
+            ));
         }
 
         let alive: Vec<Window> = out.iter().map(|(w, _)| w.clone()).collect();

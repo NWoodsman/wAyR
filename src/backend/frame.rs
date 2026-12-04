@@ -59,6 +59,7 @@ pub fn overlay_elements(
     cursor: &mut Cursor,
     space: &Space<Window>,
     desktop_window: Option<&Window>,
+    shown_2d: &[Window],
     fullscreen: Option<&Window>,
     pointer_pos: Point<f64, Logical>,
     inputs: Option<&SceneInputs>,
@@ -106,12 +107,8 @@ pub fn overlay_elements(
         &[WlrLayer::Overlay, WlrLayer::Top]
     };
     elements.extend(layer_elements(renderer, output, upper));
-    // Only the shown window: every window shares the same position in the Space.
-    let windows: Vec<&Window> = match desktop_window {
-        Some(w) => vec![w],
-        None => space.elements().rev().collect(),
-    };
-    for window in windows {
+    // Only the shown window's family (every window shares the same position).
+    for window in shown_2d {
         let location = space.element_location(window).unwrap_or_default() - window.geometry().loc;
         elements.extend(AsRenderElements::<GlesRenderer>::render_elements::<
             CursorRenderElement<GlesRenderer>,

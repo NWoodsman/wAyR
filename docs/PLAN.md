@@ -573,7 +573,12 @@ xdg-activation, no text input and no decoration manager.
    - ✅ Fullscreen: 2D over the whole output, HUD hidden, entered instantly from 3D;
      unfullscreen returns to 3D if fullscreen entered 2D. Alt+F, switching windows,
      and closing leave it. Tested with `foot -F`.
-   - Next: dialog placement, text-input + input method, explicit sync.
+   - ✅ Dialogs (`src/dialogs.rs`): a child toplevel keeps its own size and floats
+     centered in front of its parent in 3D (out of the layout, on the parent's
+     rostrum); 2D shows the parent with its dialogs over it, and a closed dialog
+     leaves 2D on its parent. xdg-dialog-v1 modal children take the keyboard whenever
+     their parent would. Test client: `examples/dialog_test.rs`.
+   - Next: text-input + input method, explicit sync, xdg-foreign (portal dialogs).
 4. **M14 Session**: session entry and wrapper, IPC + CLI, NixOS/home-manager modules.
 
 Reference implementations to borrow from: smithay's `anvil`, **niri** (smithay-based;
