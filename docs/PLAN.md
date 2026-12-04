@@ -536,8 +536,13 @@ xdg-activation, no text input and no decoration manager.
   of the panel border, used with the reticle.
 
 ### 9.6 Suggested order
-1. **M11 Daily basics**: `[startup]`, xdg-decoration, xdg-activation, primary selection +
-   data-control, `[input]` (XKB, libinput), session lock + idle notify.
+1. **M11 Daily basics** ✅: `[startup]` (spawned clients are reaped), xdg-decoration
+   (always server-side), xdg-activation (tokens from recent input by the focused client,
+   10 s TTL; activation = taskbar activate), primary selection + ext/wlr data-control
+   (all clients until security-context), `[input]` (XKB + repeat, live; libinput on DRM),
+   ext-idle-notify (input resets, inhibitors pause), ext-session-lock (lock surface only,
+   fail closed, confirmed after a blank frame, no Ctrl+Alt+BackSpace while locked).
+   Still open: DPMS off on idle (needs `wlr-output-power-management`).
 2. **M12 Capture**: wlr-screencopy then ext-image-copy-capture (output and window), the
    portal config, so grim, wf-recorder, OBS and browser screen sharing work in both
    backends.

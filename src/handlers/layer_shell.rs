@@ -113,7 +113,9 @@ impl WayrState {
             tracing::info!(namespace = layer.namespace(), "layer takes the keyboard");
             self.keyboard_layer = Some(layer.clone());
             self.held_keys.clear();
-            if let Some(keyboard) = self.seat.get_keyboard() {
+            if self.may_change_focus()
+                && let Some(keyboard) = self.seat.get_keyboard()
+            {
                 let serial = SERIAL_COUNTER.next_serial();
                 keyboard.set_focus(self, Some(layer.wl_surface().clone()), serial);
             }
@@ -131,7 +133,9 @@ impl WayrState {
             .as_ref()
             .and_then(|w| w.toplevel())
             .map(|t| t.wl_surface().clone());
-        if let Some(keyboard) = self.seat.get_keyboard() {
+        if self.may_change_focus()
+            && let Some(keyboard) = self.seat.get_keyboard()
+        {
             let serial = SERIAL_COUNTER.next_serial();
             keyboard.set_focus(self, surface, serial);
         }

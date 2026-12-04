@@ -103,11 +103,19 @@ pub struct DrmData {
     scene_commit: CommitCounter,
     /// Page flips completed since start; the first one is logged (the output is live).
     flips: u64,
+    /// Connected libinput devices, to reconfigure on `[input]` changes.
+    devices: Vec<smithay::reexports::input::Device>,
 }
 
 impl DrmData {
     pub fn renderer(&mut self) -> &mut GlesRenderer {
         &mut self.renderer
+    }
+
+    pub fn apply_input_config(&mut self, input: &crate::config::InputConfig) {
+        for device in &mut self.devices {
+            configure_device(device, input);
+        }
     }
 
     pub fn change_vt(&mut self, vt: i32) {
@@ -262,6 +270,7 @@ pub fn init(
             scene_id: Id::new(),
             scene_commit: CommitCounter::default(),
             flips: 0,
+            devices: Vec::new(),
         })),
     )?;
 
@@ -683,7 +692,8 @@ fn schedule_idle_redraw(d: &mut DrmData) {
 
 fn render(state: &mut WayrState) {
     let time = state.elapsed_ms();
-    let space3d = state.view == ViewMode::Space3D;
+    let space3d = state.view == ViewMode::Space3D && !state.lock.is_locked();
+    state.sync_lock_surface();
     state.tick();
     state.update_layout();
     state.update_visibility();
@@ -723,6 +733,7 @@ fn render(state: &mut WayrState) {
         state.desktop_window.as_ref(),
         pointer_pos,
         inputs.as_ref(),
+        &state.lock,
     )
     .into_iter()
     .map(DrmElement::Overlay)
@@ -785,6 +796,8 @@ fn render(state: &mut WayrState) {
         }
     }
     let output = d.output.clone();
+    // Rendered (or unchanged): the screen no longer shows the session if a lock is pending.
+    state.confirm_lock();
     frame::send_frame_callbacks(state, &output, time);
 }
 
@@ -823,14 +836,79 @@ fn handle_input(state: &mut WayrState, event: InputEvent<LibinputInputBackend>) 
         InputEvent::PointerAxis { event } => {
             state.handle_pointer_axis(axis_frame(&event));
         }
-        InputEvent::DeviceAdded { device } => {
+        InputEvent::DeviceAdded { mut device } => {
             tracing::info!(name = device.name(), "input device added");
+            configure_device(&mut device, &state.config.file.input);
+            if let Backend::Drm(data) = &mut state.backend {
+                data.devices.push(device);
+            }
         }
         InputEvent::DeviceRemoved { device } => {
             tracing::info!(name = device.name(), "input device removed");
+            if let Backend::Drm(data) = &mut state.backend {
+                data.devices.retain(|d| d != &device);
+            }
         }
         _ => {}
     }
+}
+
+/// Apply `[input.touchpad]` (devices that can tap) or `[input.mouse]` (other pointers).
+/// Unset options keep libinput's default for the device.
+fn configure_device(
+    device: &mut smithay::reexports::input::Device,
+    input: &crate::config::InputConfig,
+) {
+    use smithay::reexports::input::{AccelProfile, DeviceCapability};
+    if !device.has_capability(DeviceCapability::Pointer) {
+        return;
+    }
+    let touchpad = device.config_tap_finger_count() > 0;
+    let cfg = if touchpad {
+        &input.touchpad
+    } else {
+        &input.mouse
+    };
+    let name = device.name().to_string();
+    let report = |what: &str, result: smithay::reexports::input::DeviceConfigResult| {
+        if let Err(err) = result {
+            tracing::warn!(device = name, what, ?err, "input setting not applied");
+        }
+    };
+    if let Some(tap) = cfg.tap
+        && touchpad
+    {
+        report("tap", device.config_tap_set_enabled(tap));
+    }
+    if let Some(natural) = cfg.natural_scroll
+        && device.config_scroll_has_natural_scroll()
+    {
+        report(
+            "natural_scroll",
+            device.config_scroll_set_natural_scroll_enabled(natural),
+        );
+    }
+    if device.config_accel_is_available() {
+        if let Some(profile) = cfg.accel_profile.as_deref() {
+            let profile = match profile {
+                "flat" => AccelProfile::Flat,
+                _ => AccelProfile::Adaptive,
+            };
+            report("accel_profile", device.config_accel_set_profile(profile));
+        }
+        if let Some(speed) = cfg.accel_speed {
+            report("accel_speed", device.config_accel_set_speed(speed));
+        }
+    }
+    if let Some(left) = cfg.left_handed {
+        report("left_handed", device.config_left_handed_set(left));
+    }
+    if let Some(dwt) = cfg.disable_while_typing
+        && device.config_dwt_is_available()
+    {
+        report("disable_while_typing", device.config_dwt_set_enabled(dwt));
+    }
+    tracing::debug!(device = name, touchpad, "input device configured");
 }
 
 fn clamp_to_output(state: &WayrState, pos: Point<f64, Logical>) -> Point<f64, Logical> {

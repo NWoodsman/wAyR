@@ -102,6 +102,7 @@ impl WayrState {
     }
 
     pub fn handle_key(&mut self, keycode: Keycode, key_state: KeyState, time: u32) {
+        self.note_activity();
         let serial = SERIAL_COUNTER.next_serial();
         let raw = keycode.raw() - 8;
         if key_state == KeyState::Pressed {
@@ -133,10 +134,16 @@ impl WayrState {
                         action = KeyAction::SwitchVt((modified - 0x1008_FE00) as i32);
                         return FilterResult::Intercept(());
                     }
-                    if modifiers.ctrl && modifiers.alt && sym == Some(Keysym::BackSpace) {
-                        action = KeyAction::Quit;
-                        return FilterResult::Intercept(());
-                    }
+                }
+                // Locked: every other key goes to the lock surface; no shortcuts, and no
+                // quitting back to a logged-in console.
+                if state.lock.is_locked() {
+                    action = KeyAction::Forward;
+                    return FilterResult::Forward;
+                }
+                if pressed && modifiers.ctrl && modifiers.alt && sym == Some(Keysym::BackSpace) {
+                    action = KeyAction::Quit;
+                    return FilterResult::Intercept(());
                 }
                 action = state.classify_key(code, sym, pressed, modifiers);
                 tracing::debug!(
@@ -284,7 +291,7 @@ impl WayrState {
     /// While wayr has control, every key reaches us instead of the host's shortcuts: in
     /// Insert, and in Navigate once a click captured the pointer. Escape in Navigate is the
     /// one way to hand control back to the host (pointer and shortcuts together).
-    fn sync_host_grab(&mut self) {
+    pub fn sync_host_grab(&mut self) {
         let grab = match self.input_mode {
             InputMode::Insert => true,
             InputMode::Navigate => self.pointer_lock_wanted,
@@ -385,6 +392,10 @@ impl WayrState {
 
     /// Relative pointer motion (host pointer locked).
     pub fn handle_relative_motion(&mut self, dx: f64, dy: f64) {
+        self.note_activity();
+        if self.lock.is_locked() {
+            return;
+        }
         if self.view == ViewMode::Space3D
             && self.input_mode == InputMode::Navigate
             && self.pointer_locked
@@ -397,7 +408,13 @@ impl WayrState {
 
     /// Absolute host pointer position, in output coordinates.
     pub fn handle_pointer_motion(&mut self, pos: Point<f64, Logical>, time: u32) {
+        self.note_activity();
         self.screen_pointer = pos;
+        if self.lock.is_locked() {
+            self.lock_pointer_motion(pos, time);
+            self.scene_dirty = true; // our cursor moved
+            return;
+        }
         match (self.view, self.input_mode) {
             (ViewMode::Desktop2D, _) => self.pointer_motion_2d(pos, time),
             (ViewMode::Space3D, InputMode::Insert) => {
@@ -527,6 +544,11 @@ impl WayrState {
     }
 
     pub fn handle_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+        self.note_activity();
+        if self.lock.is_locked() {
+            self.forward_button(button, button_state, time);
+            return;
+        }
         match (self.view, self.input_mode) {
             (ViewMode::Space3D, InputMode::Navigate) => {
                 if button == BTN_LEFT && button_state == ButtonState::Released {
@@ -645,7 +667,11 @@ impl WayrState {
     }
 
     pub fn handle_pointer_axis(&mut self, frame: AxisFrame) {
-        if self.view == ViewMode::Space3D && self.input_mode == InputMode::Navigate {
+        self.note_activity();
+        if self.view == ViewMode::Space3D
+            && self.input_mode == InputMode::Navigate
+            && !self.lock.is_locked()
+        {
             self.navigate_wheel(&frame);
             return;
         }
@@ -654,5 +680,12 @@ impl WayrState {
         };
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+}
+
+impl WayrState {
+    /// Any user input: resets ext-idle-notify timers (swayidle, hypridle).
+    fn note_activity(&mut self) {
+        self.idle_notifier_state.notify_activity(&self.seat);
     }
 }

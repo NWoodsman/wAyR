@@ -146,6 +146,17 @@ pub struct WayrState {
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<WayrState>,
     pub data_device_state: DataDeviceState,
+    /// Middle-click paste.
+    pub primary_selection_state:
+        smithay::wayland::selection::primary_selection::PrimarySelectionState,
+    /// Clipboard managers, `wl-copy`/`wl-paste --watch` (both protocol versions).
+    pub ext_data_control_state: smithay::wayland::selection::ext_data_control::DataControlState,
+    /// ext-session-lock: locked, and the locker's surface.
+    pub lock: crate::handlers::session_lock::LockState,
+    pub session_lock_state: smithay::wayland::session_lock::SessionLockManagerState,
+    pub idle_notifier_state: smithay::wayland::idle_notify::IdleNotifierState<WayrState>,
+    pub activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    pub wlr_data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
 
     pub seat: Seat<WayrState>,
     pub cursor: Cursor,
@@ -155,7 +166,7 @@ pub struct WayrState {
 
 impl WayrState {
     pub fn new(
-        event_loop: &mut EventLoop<WayrState>,
+        event_loop: &mut EventLoop<'static, WayrState>,
         display: Display<WayrState>,
         config: crate::config::Config,
         backend: Backend,
@@ -165,6 +176,7 @@ impl WayrState {
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(&dh);
+        smithay::wayland::shell::xdg::decoration::XdgDecorationState::new::<Self>(&dh);
         crate::handlers::scale::init_globals(&dh);
         let foreign_toplevels = crate::protocols::foreign_toplevel::ForeignToplevelState::new(&dh);
         let workspaces = crate::protocols::workspace::WorkspaceState::new(&dh);
@@ -174,11 +186,41 @@ impl WayrState {
         let dmabuf_state = DmabufState::new();
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let primary_selection_state =
+            smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Self>(&dh);
+        // Every client may use data-control for now; security-context (sandboxed clients)
+        // will narrow this filter.
+        let ext_data_control_state =
+            smithay::wayland::selection::ext_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                Some(&primary_selection_state),
+                |_| true,
+            );
+        let session_lock_state =
+            smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(&dh, |_| true);
+        let idle_notifier_state =
+            smithay::wayland::idle_notify::IdleNotifierState::new(&dh, event_loop.handle());
+        let activation_state =
+            smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
+        let wlr_data_control_state =
+            smithay::wayland::selection::wlr_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                Some(&primary_selection_state),
+                |_| true,
+            );
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
-        seat.add_keyboard(Default::default(), 200, 25)?;
+        let kb = &config.file.input.keyboard;
+        if let Err(err) = seat.add_keyboard(kb.xkb(), kb.repeat_delay, kb.repeat_rate) {
+            tracing::error!(
+                ?err,
+                ?kb,
+                "[input.keyboard]: keymap failed; using the default"
+            );
+            seat.add_keyboard(Default::default(), kb.repeat_delay, kb.repeat_rate)?;
+        }
         seat.add_pointer();
 
         let socket_name = init_wayland_listener(display, event_loop)?;
@@ -251,6 +293,13 @@ impl WayrState {
             output_manager_state,
             seat_state,
             data_device_state,
+            primary_selection_state,
+            ext_data_control_state,
+            wlr_data_control_state,
+            activation_state,
+            idle_notifier_state,
+            lock: Default::default(),
+            session_lock_state,
             seat,
             cursor: Cursor::new(),
             cursor_shape_state,
@@ -383,17 +432,61 @@ impl WayrState {
         scene::raycast(&only, &ray).map(|i| geoms[i].0.clone())
     }
 
-    /// Run a command through the shell, as a client of this compositor.
+    /// Run a command through the shell, as a client of this compositor. A thread waits
+    /// for it, so it doesn't linger as a zombie after it exits.
     pub fn spawn(&self, cmd: &str) {
-        match std::process::Command::new("sh")
+        let child = std::process::Command::new("sh")
             .arg("-c")
             .arg(cmd)
             .env("WAYLAND_DISPLAY", &self.socket_name)
-            .spawn()
-        {
-            Ok(_) => tracing::info!(cmd, "spawned client"),
-            Err(err) => tracing::error!(cmd, ?err, "failed to spawn client"),
+            .spawn();
+        let mut child = match child {
+            Ok(child) => child,
+            Err(err) => {
+                tracing::error!(cmd, ?err, "failed to spawn client");
+                return;
+            }
+        };
+        let pid = child.id();
+        tracing::info!(cmd, pid, "spawned client");
+        let cmd = cmd.to_string();
+        let reaper = std::thread::Builder::new()
+            .name(format!("wait-{pid}"))
+            .spawn(move || match child.wait() {
+                Ok(status) if status.success() => tracing::debug!(cmd, pid, "client exited"),
+                Ok(status) => tracing::info!(cmd, pid, %status, "client exited"),
+                Err(err) => tracing::warn!(cmd, pid, ?err, "waiting for client failed"),
+            });
+        if let Err(err) = reaper {
+            tracing::warn!(
+                ?err,
+                pid,
+                "no reaper thread; the client may linger as a zombie"
+            );
         }
+    }
+
+    /// `[startup] exec`, in order.
+    pub fn run_startup(&self) {
+        for cmd in &self.config.file.startup.exec {
+            self.spawn(cmd);
+        }
+    }
+
+    /// Apply `[input.keyboard]` to the seat's keyboard (on config reload).
+    pub fn apply_keyboard_config(&mut self) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let kb = self.config.file.input.keyboard.clone();
+        if let Err(err) = keyboard.set_xkb_config(self, kb.xkb()) {
+            tracing::error!(
+                ?err,
+                ?kb,
+                "[input.keyboard]: keymap failed; keeping the previous one"
+            );
+        }
+        keyboard.change_repeat_info(kb.repeat_rate, kb.repeat_delay);
     }
 
     /// The `terminal` action: `[commands] terminal`, `$TERMINAL`, else foot.

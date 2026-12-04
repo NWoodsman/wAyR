@@ -1,8 +1,10 @@
 //! Smithay protocol handlers for `WayrState`.
 
+mod activation;
 mod compositor;
 mod layer_shell;
 pub mod scale;
+pub mod session_lock;
 mod xdg_shell;
 
 use std::os::fd::OwnedFd;
@@ -42,7 +44,8 @@ impl SeatHandler for WayrState {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let dh = &self.display_handle;
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
-        set_data_device_focus(dh, seat, client);
+        set_data_device_focus(dh, seat, client.clone());
+        smithay::wayland::selection::primary_selection::set_primary_focus(dh, seat, client);
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
@@ -73,6 +76,33 @@ impl ServerDndGrabHandler for WayrState {
     fn send(&mut self, _mime_type: String, _fd: OwnedFd, _seat: Seat<Self>) {}
 }
 delegate_data_device!(WayrState);
+
+impl smithay::wayland::selection::primary_selection::PrimarySelectionHandler for WayrState {
+    fn primary_selection_state(
+        &self,
+    ) -> &smithay::wayland::selection::primary_selection::PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
+smithay::delegate_primary_selection!(WayrState);
+
+impl smithay::wayland::selection::ext_data_control::DataControlHandler for WayrState {
+    fn data_control_state(
+        &self,
+    ) -> &smithay::wayland::selection::ext_data_control::DataControlState {
+        &self.ext_data_control_state
+    }
+}
+smithay::delegate_ext_data_control!(WayrState);
+
+impl smithay::wayland::selection::wlr_data_control::DataControlHandler for WayrState {
+    fn data_control_state(
+        &self,
+    ) -> &smithay::wayland::selection::wlr_data_control::DataControlState {
+        &self.wlr_data_control_state
+    }
+}
+smithay::delegate_data_control!(WayrState);
 
 // --- Output -------------------------------------------------------------------
 
@@ -122,12 +152,24 @@ impl smithay::wayland::idle_inhibit::IdleInhibitHandler for WayrState {
 }
 smithay::delegate_idle_inhibit!(WayrState);
 
+/// ext-idle-notify: idle timers for swayidle/hypridle, fed by `note_activity` (input) and
+/// paused while an idle inhibitor is active.
+impl smithay::wayland::idle_notify::IdleNotifierHandler for WayrState {
+    fn idle_notifier_state(
+        &mut self,
+    ) -> &mut smithay::wayland::idle_notify::IdleNotifierState<Self> {
+        &mut self.idle_notifier_state
+    }
+}
+smithay::delegate_idle_notify!(WayrState);
+
 impl WayrState {
     fn sync_idle_inhibit(&mut self) {
         use smithay::reexports::wayland_server::Resource;
         self.idle_inhibitors.retain(|s| s.is_alive());
         let inhibit = !self.idle_inhibitors.is_empty();
         tracing::info!(inhibit, "idle inhibit");
+        self.idle_notifier_state.set_is_inhibited(inhibit);
         self.backend.set_idle_inhibit(inhibit);
     }
 }

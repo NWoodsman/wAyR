@@ -108,6 +108,10 @@ impl XdgShellHandler for WayrState {
         let Some(seat) = Seat::<Self>::from_resource(&seat) else {
             return;
         };
+        if !self.may_change_focus() {
+            surface.send_popup_done();
+            return;
+        }
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&kind) else {
             return;
@@ -198,7 +202,9 @@ impl WayrState {
         let surface = window
             .and_then(|w| w.toplevel())
             .map(|t| t.wl_surface().clone());
-        if let Some(keyboard) = self.seat.get_keyboard() {
+        if self.may_change_focus()
+            && let Some(keyboard) = self.seat.get_keyboard()
+        {
             keyboard.set_focus(self, surface, serial);
         }
     }
@@ -254,5 +260,37 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
     {
         // NOTE: initial configure can't fail for a freshly committed popup.
         popup.send_configure().expect("initial popup configure");
+    }
+}
+
+// --- xdg-decoration -----------------------------------------------------------------
+
+/// Always server-side: the panel border is the decoration, so clients drop their CSD
+/// title bars and shadows (which would float in 3D as part of the panel).
+impl smithay::wayland::shell::xdg::decoration::XdgDecorationHandler for WayrState {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        set_server_side(&toplevel);
+    }
+
+    fn request_mode(
+        &mut self,
+        toplevel: ToplevelSurface,
+        _mode: smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
+    ) {
+        set_server_side(&toplevel);
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        set_server_side(&toplevel);
+    }
+}
+smithay::delegate_xdg_decoration!(WayrState);
+
+fn set_server_side(toplevel: &ToplevelSurface) {
+    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+    toplevel.with_pending_state(|state| state.decoration_mode = Some(Mode::ServerSide));
+    // Before the initial configure, the first commit sends it with this mode.
+    if toplevel.is_initial_configure_sent() {
+        toplevel.send_pending_configure();
     }
 }

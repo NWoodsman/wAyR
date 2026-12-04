@@ -697,7 +697,8 @@ fn handle_host_event(state: &mut WayrState, event: HostEvent) {
 
 fn render(state: &mut WayrState, force_commit: bool) {
     let time = state.elapsed_ms();
-    let space3d = state.view == ViewMode::Space3D;
+    let space3d = state.view == ViewMode::Space3D && !state.lock.is_locked();
+    state.sync_lock_surface();
     state.tick(); // held movement keys -> camera motion -> scene_dirty
     state.update_layout();
     state.update_visibility();
@@ -766,6 +767,7 @@ fn render(state: &mut WayrState, force_commit: bool) {
         state.desktop_window.as_ref(),
         pointer_pos,
         inputs.as_ref(),
+        &state.lock,
     );
     let spaces: [&Space<Window>; 0] = [];
     let (panels, popups) = match &inputs {
@@ -866,7 +868,9 @@ fn render(state: &mut WayrState, force_commit: bool) {
         Some(d) if !d.is_empty() || force_commit => d,
         _ => {
             // Nothing changed: don't commit, but keep clients' frame callbacks ticking.
+            // (The shown frame is already this one, so a pending lock can be confirmed.)
             schedule_idle_redraw(data);
+            state.confirm_lock();
             {
                 let output = data_output(state);
                 frame::send_frame_callbacks(state, &output, time);
@@ -956,6 +960,8 @@ fn render(state: &mut WayrState, force_commit: bool) {
     }
     data.frame_pending = true;
     data.flush();
+    // The host now has a frame without the session (if a lock is pending).
+    state.confirm_lock();
 
     {
         let output = data_output(state);

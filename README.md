@@ -193,7 +193,7 @@ You can rebind all of these under `[bindings.*]` in the config.
 | `WAYR_HOST_SHM=1` | Nested: present through `wl_shm` instead of dmabuf |
 | `WAYR_LAUNCHER`, `TERMINAL` | Default launcher / terminal commands |
 | `WAYR_NO_SHORTCUTS_INHIBIT` | Don't inhibit the host's shortcuts |
-| `XKB_DEFAULT_LAYOUT` etc. | Keyboard layout (DRM backend) |
+| `XKB_DEFAULT_LAYOUT` etc. | Keyboard layout, when `[input.keyboard]` leaves it unset |
 
 ---
 

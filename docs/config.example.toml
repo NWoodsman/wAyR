@@ -45,6 +45,35 @@ border_width_px = 2.0
 [output]
 scale = 1.0              # apps draw this much bigger (HiDPI); 1.5, 2 etc. for a TV
 
+# Programs started once, when wAyR is up (not again on reload), with WAYLAND_DISPLAY set.
+[startup]
+exec = []
+# exec = ["waybar", "mako", "swayidle -w timeout 300 'swaylock -f' before-sleep 'swaylock -f'"]
+
+[input.keyboard]
+# layout = "us,de"            # unset XKB fields fall back to XKB_DEFAULT_*, then "us"
+# variant = ""
+# options = "caps:escape,grp:alt_shift_toggle"
+# model = ""
+repeat_rate = 25              # repeats per second (0 = off)
+repeat_delay = 200            # ms before repeating
+
+# Pointer devices (standalone backend; nested, the host configures them). Unset keys
+# keep libinput's default for the device.
+[input.touchpad]
+# tap = true
+# natural_scroll = true
+# accel_profile = "adaptive"  # flat | adaptive
+# accel_speed = 0.0           # -1.0 .. 1.0
+# left_handed = false
+# disable_while_typing = true
+
+[input.mouse]
+# accel_profile = "flat"
+# accel_speed = 0.0
+# natural_scroll = false
+# left_handed = false
+
 [commands]
 # terminal = "foot"          # default: $TERMINAL, else foot
 # launcher = "rofi -show drun"  # default: $WAYR_LAUNCHER, else rofi

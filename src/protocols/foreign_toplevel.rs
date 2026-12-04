@@ -156,12 +156,13 @@ impl WayrState {
             .push(handle);
     }
 
-    /// Taskbar click: bring the window up.
-    fn foreign_activate(&mut self, window: &Window) {
+    /// Bring the window up (taskbar click, xdg-activation): focus it and fly to its
+    /// rostrum, or show it instead in 2D.
+    pub fn activate_window(&mut self, window: &Window, by: &str) {
         if !self.panels.contains(window) {
             return;
         }
-        tracing::info!(id = ?self.window_id(window), "activated by taskbar");
+        tracing::info!(id = ?self.window_id(window), by, "window activated");
         self.focus_window(Some(window));
         if self.view == ViewMode::Desktop2D {
             self.desktop_window = Some(window.clone());
@@ -247,7 +248,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, Window> for WayrState {
     ) {
         use zwlr_foreign_toplevel_handle_v1::Request;
         match request {
-            Request::Activate { .. } => state.foreign_activate(window),
+            Request::Activate { .. } => state.activate_window(window, "taskbar"),
             Request::Close => {
                 if let Some(toplevel) = window.toplevel() {
                     toplevel.send_close();

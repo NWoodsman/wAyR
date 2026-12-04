@@ -59,6 +59,7 @@ pub fn overlay_elements(
     desktop_window: Option<&Window>,
     pointer_pos: Point<f64, Logical>,
     inputs: Option<&SceneInputs>,
+    lock: &crate::handlers::session_lock::LockState,
 ) -> Vec<CursorRenderElement<GlesRenderer>> {
     // 2D: cursor at the pointer. 3D: at the host pointer when it's free (unlocked or
     // Insert); hidden behind the reticle while locked.
@@ -71,6 +72,20 @@ pub fn overlay_elements(
         Some(pos) => cursor.render_elements(renderer, pos, scale),
         None => Vec::new(),
     };
+    // Locked: the lock surface alone (black until the locker draws).
+    if lock.is_locked() {
+        if let Some(surface) = lock.surface() {
+            elements.extend(render_elements_from_surface_tree(
+                renderer,
+                surface.wl_surface(),
+                Point::<i32, Physical>::default(),
+                Scale::from(scale),
+                1.0,
+                Kind::Unspecified,
+            ));
+        }
+        return elements;
+    }
     if inputs.is_some() {
         elements.extend(layer_elements(
             renderer,
@@ -377,6 +392,20 @@ pub fn send_frame_callbacks(state: &mut WayrState, output: &Output, time: u32) {
     let watchdog = state.watchdog_due(time);
     let output = output.clone();
     let time = Duration::from_millis(time as u64);
+    if state.lock.is_locked() {
+        // Only the locker draws; the session's clients wait until unlock.
+        if let Some(surface) = state.lock.surface() {
+            smithay::desktop::utils::send_frames_surface_tree(
+                surface.wl_surface(),
+                &output,
+                time,
+                Some(Duration::ZERO),
+                |_, _| Some(output.clone()),
+            );
+        }
+        state.cursor.send_frames(&output, time);
+        return;
+    }
     for window in state.space.elements() {
         if !watchdog && state.hidden.contains(window) {
             continue;

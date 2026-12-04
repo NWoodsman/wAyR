@@ -113,6 +113,7 @@ fn main() -> Result<()> {
     state.view = cli.view;
     tracing::info!(socket = ?state.socket_name, view = ?state.view, "listening");
 
+    state.run_startup();
     if let Some(cmd) = &cli.spawn {
         state.spawn(cmd);
     }
@@ -137,7 +138,9 @@ fn main() -> Result<()> {
 /// panels are written on the way out). SIGKILL can't be caught. The handler only writes
 /// to a pipe the event loop reads: no signal is blocked, so clients we spawn inherit
 /// normal signal handling.
-fn watch_signals(handle: &smithay::reexports::calloop::LoopHandle<'static, WayrState>) -> Result<()> {
+fn watch_signals(
+    handle: &smithay::reexports::calloop::LoopHandle<'static, WayrState>,
+) -> Result<()> {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
     use std::io::Read;

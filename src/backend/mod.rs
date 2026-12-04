@@ -52,6 +52,15 @@ impl Backend {
         }
     }
 
+    /// `[input.touchpad]` / `[input.mouse]` changed: reconfigure the devices we own.
+    pub fn apply_input_config(&mut self, input: &crate::config::InputConfig) {
+        match self {
+            // The host configures its own devices.
+            Backend::Nested(_) => {}
+            Backend::Drm(data) => data.apply_input_config(input),
+        }
+    }
+
     /// Ctrl+Alt+Fn: switch virtual terminals (standalone only).
     pub fn change_vt(&mut self, vt: i32) {
         if let Backend::Drm(data) = self {

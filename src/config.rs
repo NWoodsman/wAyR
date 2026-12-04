@@ -29,6 +29,86 @@ pub struct ConfigFile {
     pub bindings: BindingsConfig,
     pub drm: DrmConfig,
     pub output: OutputConfig,
+    pub startup: StartupConfig,
+    pub input: InputConfig,
+}
+
+/// Programs started once, when the compositor is up (not again on config reload).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct StartupConfig {
+    /// Shell commands, run in order with WAYLAND_DISPLAY set (e.g. "waybar", "mako").
+    pub exec: Vec<String>,
+}
+
+/// Keyboard and pointer devices.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct InputConfig {
+    pub keyboard: KeyboardConfig,
+    /// Touchpads (libinput devices with tap support; standalone backend only).
+    pub touchpad: PointerConfig,
+    /// Mice and other pointers (standalone backend only).
+    pub mouse: PointerConfig,
+}
+
+/// XKB keymap and key repeat. Unset XKB fields fall back to `XKB_DEFAULT_*`, then to
+/// xkbcommon's defaults (us).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeyboardConfig {
+    pub layout: Option<String>,
+    pub variant: Option<String>,
+    pub options: Option<String>,
+    pub model: Option<String>,
+    pub rules: Option<String>,
+    /// Repeats per second (0 disables repeat).
+    pub repeat_rate: i32,
+    /// Milliseconds before a held key starts repeating.
+    pub repeat_delay: i32,
+}
+
+impl Default for KeyboardConfig {
+    fn default() -> Self {
+        Self {
+            layout: None,
+            variant: None,
+            options: None,
+            model: None,
+            rules: None,
+            repeat_rate: 25,
+            repeat_delay: 200,
+        }
+    }
+}
+
+impl KeyboardConfig {
+    /// The keymap names for xkbcommon (empty = its environment/default lookup).
+    pub fn xkb(&self) -> smithay::input::keyboard::XkbConfig<'_> {
+        smithay::input::keyboard::XkbConfig {
+            rules: self.rules.as_deref().unwrap_or(""),
+            model: self.model.as_deref().unwrap_or(""),
+            layout: self.layout.as_deref().unwrap_or(""),
+            variant: self.variant.as_deref().unwrap_or(""),
+            options: self.options.clone(),
+        }
+    }
+}
+
+/// libinput settings; unset fields keep the device's default.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PointerConfig {
+    /// Tap to click (touchpads).
+    pub tap: Option<bool>,
+    pub natural_scroll: Option<bool>,
+    /// "flat" or "adaptive".
+    pub accel_profile: Option<String>,
+    /// -1.0 (slowest) to 1.0.
+    pub accel_speed: Option<f64>,
+    pub left_handed: Option<bool>,
+    /// Disable a touchpad while typing.
+    pub disable_while_typing: Option<bool>,
 }
 
 /// The output as clients see it.
@@ -351,6 +431,27 @@ impl Config {
             if rule.app_id.is_none() && rule.title.is_none() {
                 return Err("a rule needs app_id or title".into());
             }
+        }
+        for (name, p) in [
+            ("touchpad", &file.input.touchpad),
+            ("mouse", &file.input.mouse),
+        ] {
+            if let Some(profile) = &p.accel_profile
+                && !matches!(profile.as_str(), "flat" | "adaptive")
+            {
+                return Err(format!(
+                    "[input.{name}] accel_profile {profile:?} (flat, adaptive)"
+                ));
+            }
+            if let Some(speed) = p.accel_speed
+                && !(-1.0..=1.0).contains(&speed)
+            {
+                return Err(format!("[input.{name}] accel_speed {speed} is not -1–1"));
+            }
+        }
+        let kb = &file.input.keyboard;
+        if kb.repeat_rate < 0 || kb.repeat_delay < 0 {
+            return Err("[input.keyboard] repeat_rate and repeat_delay can't be negative".into());
         }
         let scale = file.output.scale;
         if !(0.5..=4.0).contains(&scale) {
@@ -760,7 +861,15 @@ impl crate::state::WayrState {
             tracing::info!("the panorama is read at startup; restart to change it");
         }
         let rescale = config.output_scale != self.config.output_scale;
+        let input_changed = config.file.input != self.config.file.input;
+        if config.file.startup.exec != self.config.file.startup.exec {
+            tracing::info!("[startup] runs once; restart to run the new list");
+        }
         self.config = config;
+        if input_changed {
+            self.apply_keyboard_config();
+            self.backend.apply_input_config(&self.config.file.input);
+        }
         let splat_path = self.config.splat_path();
         self.splats.set_path(splat_path);
         if rescale {
