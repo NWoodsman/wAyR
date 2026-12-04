@@ -759,7 +759,7 @@ fn render(state: &mut WayrState, force_commit: bool) {
         .get_pointer()
         .map(|p| p.current_location())
         .unwrap_or_default();
-    let cursor_elements = frame::overlay_elements(
+    let (cursor_elements, _) = frame::overlay_elements(
         &mut data.renderer,
         &data.output,
         &mut state.cursor,
@@ -769,6 +769,8 @@ fn render(state: &mut WayrState, force_commit: bool) {
         inputs.as_ref(),
         &state.lock,
     );
+    // Screencopy draws the finished host buffer (the bind below holds it).
+    let host_dmabuf = dmabuf.clone();
     let spaces: [&Space<Window>; 0] = [];
     let (panels, popups) = match &inputs {
         Some(i) => frame::build_quads(
@@ -844,7 +846,18 @@ fn render(state: &mut WayrState, force_commit: bool) {
                 }
             }
         };
-        let changed = damage.as_ref().is_some_and(|d| !d.is_empty()) || force_commit;
+        // Screencopy: the finished host buffer (cursor included: it's drawn in).
+        let damaged = damage.as_ref().is_some_and(|d| !d.is_empty());
+        let size = smithay::utils::Size::<i32, smithay::utils::Physical>::from(data.size);
+        state.screencopy.serve(
+            &mut data.renderer,
+            size,
+            damaged,
+            |renderer, dst, _cursor| {
+                crate::protocols::screencopy::fill_from_dmabuf(renderer, dst, size, &host_dmabuf)
+            },
+        );
+        let changed = damaged || force_commit;
         // shm: download the finished frame while it's still bound.
         let readback = if shm && changed {
             let region = Rectangle::from_size(data.size.into());

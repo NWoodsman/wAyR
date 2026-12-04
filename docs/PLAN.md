@@ -546,6 +546,17 @@ xdg-activation, no text input and no decoration manager.
 2. **M12 Capture**: wlr-screencopy then ext-image-copy-capture (output and window), the
    portal config, so grim, wf-recorder, OBS and browser screen sharing work in both
    backends.
+   - ✅ wlr-screencopy v3 (`src/protocols/screencopy.rs`): output and region, shm and
+     dmabuf, `copy_with_damage` waits for a changed frame. The frame is drawn into an
+     offscreen texture once per frame with captures (DRM: its elements again, so the
+     cursor can be left out; nested: the host buffer, cursor included) using textured
+     quads: on NVIDIA, `glBlitFramebuffer` out of an imported dmabuf silently writes
+     nothing. Tested nested with grim (full, region) and wf-recorder.
+   - ✅ `data/wayr-portals.conf` (installed by the flake package): wlr for
+     ScreenCast/Screenshot, gtk otherwise. Takes effect once the session sets
+     `XDG_CURRENT_DESKTOP=wAyR` (M14).
+   - Next: ext-image-copy-capture with toplevel sources (window capture from the panel
+     texture; captured windows count as visible).
 3. **M13 Apps**: xwayland-satellite, transient/dialog placement, text-input + input
    method, keyboard-shortcuts-inhibit, fullscreen semantics, explicit sync.
 4. **M14 Session**: session entry and wrapper, IPC + CLI, NixOS/home-manager modules.

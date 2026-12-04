@@ -139,6 +139,7 @@ pub struct WayrState {
     pub idle_inhibitors: Vec<WlSurface>,
     pub foreign_toplevels: crate::protocols::foreign_toplevel::ForeignToplevelState,
     pub workspaces: crate::protocols::workspace::WorkspaceState,
+    pub screencopy: crate::protocols::screencopy::ScreencopyState,
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
     pub dmabuf_global: Option<DmabufGlobal>,
@@ -180,6 +181,7 @@ impl WayrState {
         crate::handlers::scale::init_globals(&dh);
         let foreign_toplevels = crate::protocols::foreign_toplevel::ForeignToplevelState::new(&dh);
         let workspaces = crate::protocols::workspace::WorkspaceState::new(&dh);
+        let screencopy = crate::protocols::screencopy::ScreencopyState::new(&dh);
         let layer_shell_state =
             smithay::wayland::shell::wlr_layer::WlrLayerShellState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
@@ -287,6 +289,7 @@ impl WayrState {
             idle_inhibitors: Vec::new(),
             foreign_toplevels,
             workspaces,
+            screencopy,
             shm_state,
             dmabuf_state,
             dmabuf_global: None,

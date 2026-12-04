@@ -50,6 +50,8 @@ pub type TextureCache = HashMap<ObjectId, GlesTexture>;
 ///   to the bottom layer). The background layer would cover the scene.
 /// - 2D: the cursor, overlay and top layers, the shown window (or every window with
 ///   `--view 2d`), then the bottom and background layers.
+///
+/// Also returns how many leading elements are the cursor (screencopy may leave it out).
 #[allow(clippy::too_many_arguments)]
 pub fn overlay_elements(
     renderer: &mut GlesRenderer,
@@ -60,7 +62,7 @@ pub fn overlay_elements(
     pointer_pos: Point<f64, Logical>,
     inputs: Option<&SceneInputs>,
     lock: &crate::handlers::session_lock::LockState,
-) -> Vec<CursorRenderElement<GlesRenderer>> {
+) -> (Vec<CursorRenderElement<GlesRenderer>>, usize) {
     // 2D: cursor at the pointer. 3D: at the host pointer when it's free (unlocked or
     // Insert); hidden behind the reticle while locked.
     let scale = output.current_scale().fractional_scale();
@@ -72,6 +74,7 @@ pub fn overlay_elements(
         Some(pos) => cursor.render_elements(renderer, pos, scale),
         None => Vec::new(),
     };
+    let cursor_count = elements.len();
     // Locked: the lock surface alone (black until the locker draws).
     if lock.is_locked() {
         if let Some(surface) = lock.surface() {
@@ -84,7 +87,7 @@ pub fn overlay_elements(
                 Kind::Unspecified,
             ));
         }
-        return elements;
+        return (elements, cursor_count);
     }
     if inputs.is_some() {
         elements.extend(layer_elements(
@@ -92,7 +95,7 @@ pub fn overlay_elements(
             output,
             &[WlrLayer::Overlay, WlrLayer::Top, WlrLayer::Bottom],
         ));
-        return elements;
+        return (elements, cursor_count);
     }
     elements.extend(layer_elements(
         renderer,
@@ -121,7 +124,7 @@ pub fn overlay_elements(
         output,
         &[WlrLayer::Bottom, WlrLayer::Background],
     ));
-    elements
+    (elements, cursor_count)
 }
 
 /// Everything the 3D pass needs from `WayrState` (camera excluded).

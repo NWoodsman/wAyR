@@ -52,6 +52,9 @@
           nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper rustPlatform.bindgenHook ];
           buildInputs = runtimeLibs;
           doCheck = false;
+          postInstall = ''
+            install -Dm644 data/wayr-portals.conf $out/share/xdg-desktop-portal/wayr-portals.conf
+          '';
           postFixup = ''
             wrapProgram $out/bin/wayr \
               --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs} \

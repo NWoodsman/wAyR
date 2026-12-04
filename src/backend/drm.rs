@@ -725,7 +725,7 @@ fn render(state: &mut WayrState) {
         return;
     };
 
-    let mut elements: Vec<DrmElement> = frame::overlay_elements(
+    let (overlay, cursor_count) = frame::overlay_elements(
         &mut d.renderer,
         &d.output,
         &mut state.cursor,
@@ -734,10 +734,8 @@ fn render(state: &mut WayrState) {
         pointer_pos,
         inputs.as_ref(),
         &state.lock,
-    )
-    .into_iter()
-    .map(DrmElement::Overlay)
-    .collect();
+    );
+    let mut elements: Vec<DrmElement> = overlay.into_iter().map(DrmElement::Overlay).collect();
 
     if let Some(inputs) = inputs {
         let (panels, popups) = {
@@ -773,11 +771,40 @@ fn render(state: &mut WayrState) {
         }));
     }
 
-    match d
-        .compositor
-        .render_frame(&mut d.renderer, &elements, CLEAR_COLOR, FrameFlags::DEFAULT)
-    {
-        Ok(result) if !result.is_empty => match d.compositor.queue_frame(()) {
+    let rendered =
+        d.compositor
+            .render_frame(&mut d.renderer, &elements, CLEAR_COLOR, FrameFlags::DEFAULT);
+    if let Ok(result) = &rendered {
+        // Screencopy: the frame's elements again, into an offscreen texture. The cursor
+        // elements come first, so leaving the cursor out is skipping them.
+        let size: smithay::utils::Size<i32, smithay::utils::Physical> = d.size.into();
+        let scale = d.output.current_scale().fractional_scale();
+        state.screencopy.serve(
+            &mut d.renderer,
+            size,
+            !result.is_empty,
+            |renderer, target, cursor| {
+                let shown = if cursor {
+                    &elements[..]
+                } else {
+                    &elements[cursor_count..]
+                };
+                let mut tracker = smithay::backend::renderer::damage::OutputDamageTracker::new(
+                    size,
+                    scale,
+                    smithay::utils::Transform::Normal,
+                );
+                tracker
+                    .render_output(renderer, target, 0, shown, CLEAR_COLOR)
+                    .map_err(|e| anyhow!("{e:?}"))?
+                    .sync
+                    .wait()
+                    .map_err(|e| anyhow!("{e:?}"))
+            },
+        );
+    }
+    match rendered.map(|r| r.is_empty) {
+        Ok(false) => match d.compositor.queue_frame(()) {
             Ok(()) => {
                 d.frame_pending = true;
                 if d.flips == 0 {
