@@ -192,3 +192,54 @@ impl WayrState {
         self.backend.set_idle_inhibit(inhibit);
     }
 }
+
+// --- Text input / input method -------------------------------------------------------
+
+/// text-input-v3 + input-method-v2: an input method (fcitx5, IBus through its Wayland
+/// frontend) composes text for the focused client. Its candidate popup is tracked like
+/// an xdg popup, so it floats on the panel in 3D and draws over the window in 2D.
+/// smithay moves text-input focus with keyboard focus and routes keys through the input
+/// method's keyboard grab.
+impl smithay::wayland::input_method::InputMethodHandler for WayrState {
+    fn new_popup(&mut self, surface: smithay::wayland::input_method::PopupSurface) {
+        if let Err(err) = self
+            .popups
+            .track_popup(smithay::desktop::PopupKind::from(surface))
+        {
+            tracing::warn!(?err, "input method popup not tracked");
+        }
+        self.scene_dirty = true;
+    }
+
+    fn dismiss_popup(&mut self, surface: smithay::wayland::input_method::PopupSurface) {
+        if let Some(parent) = surface.get_parent().map(|p| p.surface.clone()) {
+            let _ = smithay::desktop::PopupManager::dismiss_popup(
+                &parent,
+                &smithay::desktop::PopupKind::from(surface),
+            );
+        }
+        self.scene_dirty = true;
+    }
+
+    fn popup_repositioned(&mut self, _surface: smithay::wayland::input_method::PopupSurface) {
+        self.scene_dirty = true;
+    }
+
+    fn parent_geometry(
+        &self,
+        parent: &WlSurface,
+    ) -> smithay::utils::Rectangle<i32, smithay::utils::Logical> {
+        self.panels
+            .iter()
+            .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == parent))
+            .map(|w| w.geometry())
+            .unwrap_or_default()
+    }
+}
+smithay::delegate_input_method_manager!(WayrState);
+smithay::delegate_text_input_manager!(WayrState);
+
+/// xdg-toplevel-icon: icons are accepted (smithay keeps them in the surface's cached
+/// state) for a future 3D window switcher; nothing draws them yet.
+impl smithay::wayland::xdg_toplevel_icon::XdgToplevelIconHandler for WayrState {}
+smithay::delegate_xdg_toplevel_icon!(WayrState);

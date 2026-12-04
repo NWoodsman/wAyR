@@ -578,7 +578,11 @@ xdg-activation, no text input and no decoration manager.
      rostrum); 2D shows the parent with its dialogs over it, and a closed dialog
      leaves 2D on its parent. xdg-dialog-v1 modal children take the keyboard whenever
      their parent would. Test client: `examples/dialog_test.rs`.
-   - Next: text-input + input method, explicit sync, xdg-foreign (portal dialogs).
+   - ✅ text-input-v3 + input-method-v2: the IME's candidate popup is tracked like an
+     xdg popup (floats on the panel in 3D). Globals verified; not tried with fcitx5 yet.
+     Also xdg-toplevel-icon (accepted, not drawn yet): foot starts with no missing-
+     protocol warnings.
+   - Next: explicit sync (DRM), xdg-foreign (portal dialogs).
 4. **M14 Session**: session entry and wrapper, IPC + CLI, NixOS/home-manager modules.
 
 Reference implementations to borrow from: smithay's `anvil`, **niri** (smithay-based;
