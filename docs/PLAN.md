@@ -600,6 +600,66 @@ xdg-activation, no text input and no decoration manager.
      session for display managers, portals, polkit, graphics) and
      `homeManagerModules.default` (`programs.wayr.settings` → config.toml).
 
+### 9.7 Remaining tasks (as of 2026-12-03)
+
+**Hardware testing (DRM backend, NVIDIA VM).** Everything below was only tested nested
+in headless sway:
+- [ ] Session lock: `swaylock`, unlock with the password; Ctrl+Alt+BackSpace is ignored
+      while locked; killing the locker leaves the screen black.
+- [ ] `[input.touchpad]` / `[input.mouse]` settings applied to libinput devices; live
+      reload of `[input.keyboard]`.
+- [ ] Capture on DRM: `grim`, `grim -c`, `grim -T <id>` (ids from `lswt`), wf-recorder,
+      OBS / browser screen sharing through xdg-desktop-portal-wlr. The DRM path renders
+      the frame's elements again (cursor left out unless asked) — check it matches the
+      screen and its GPU cost while recording.
+- [ ] Capture of an off-screen window (it must keep updating: captured windows aren't
+      throttled).
+- [ ] `[drm] explicit_sync = true`: log says enabled; games and Chromium without
+      flicker. Decide whether it becomes the default.
+- [ ] `wayr-session` from a console and from a display manager (NixOS module): the
+      environment reaches systemd (`systemctl --user show-environment`), portals start,
+      `wayr-session.target` stops on exit.
+- [ ] Fullscreen direct scanout in 2D (`drm_info` / logs).
+- [ ] X11 apps via xwayland-satellite on the real session (Steam, an Electron app).
+
+**Not yet exercised with a real client:**
+- [ ] An input method (fcitx5): candidate popup on the panel in 3D and over the window
+      in 2D.
+- [ ] keyboard-shortcuts-inhibit (a VM viewer or remote desktop client), Super+Escape.
+- [ ] xdg-activation between two apps (e.g. a link from a terminal opening the
+      browser); tokens without recent input are refused.
+- [ ] Modal dialogs (GTK file chooser, "save changes?").
+
+**Still to build:**
+- [ ] xdg-foreign-v2 (portal dialogs, e.g. the GTK file chooser opened through
+      xdg-desktop-portal, find their parent and float in front of it like `set_parent`
+      dialogs).
+- [ ] Idle screen-off on DRM: `wlr-output-power-management` (no smithay module; write
+      it like `protocols/foreign_toplevel.rs`) so swayidle can blank the screen.
+- [ ] Cursor sessions in ext-image-copy-capture (currently stopped at once).
+- [ ] security-context-v1: restrict data-control, screencopy, image-copy, foreign
+      toplevel lists and input methods to unsandboxed clients (today all clients get
+      them).
+- [ ] Draw xdg-toplevel-icons (a 3D window switcher).
+- [ ] §9.3 polish not started: presentation-time / fifo / commit-timing, pointer
+      gestures and tablets, night light (color matrix in the final blit),
+      single-pixel-buffer / alpha-modifier / system-bell / toplevel-tag, HDR, drm-lease.
+- [ ] §9.5: reduced-motion option, flat environment on battery, keyboard-only panel
+      cycling, title/close affordances on the panel border.
+- [ ] Renderer: M9b (still-camera splat cache, runtime scale, SH colour), M9c (GPU
+      sort, `.spz`), M10 (multi-output wide view, after DRM hotplug and per-output
+      modes).
+
+**Housekeeping:**
+- [ ] The repo isn't uniformly rustfmt-formatted (standalone `rustfmt` reflows some
+      older files): run `cargo fmt` once in its own commit.
+- [ ] Headless test scripts used for M11–M14 lived in a scratch directory; turn the
+      useful ones (globals check, grim/wf-recorder, dialog_test, `wayr msg`) into
+      `scripts/` so they can be rerun.
+- [ ] When evaluating the flake from Nix expressions, use
+      `builtins.getFlake "git+file://…"`, not a path: a path copies `target/` into the
+      store (17 GB once).
+
 Reference implementations to borrow from: smithay's `anvil`, **niri** (smithay-based;
 xwayland-satellite, screencopy, portals, IPC) and **cosmic-comp** (smithay-based,
 ext-image-copy-capture, session lock).
