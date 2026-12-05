@@ -160,6 +160,8 @@
             systemd.packages = [ cfg.package ];
             hardware.graphics.enable = lib.mkDefault true;
             security.polkit.enable = lib.mkDefault true;
+            # swaylock authenticates through its own PAM service; without it, it can't unlock.
+            security.pam.services.swaylock = { };
             xdg.portal = {
               enable = lib.mkDefault true;
               wlr.enable = lib.mkDefault true;
