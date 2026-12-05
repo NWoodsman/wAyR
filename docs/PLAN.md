@@ -686,8 +686,13 @@ output power, reduced motion, keyboard focus cycling, the default scene
 (`wayr-fetch-scenes`, `CREDITS.md`), `cargo fmt`, CI, README status section.
 
 Before tagging:
-- [ ] Hardware pass on DRM: the §9.7 list, plus screen off/wake, the default scene's
-      frame time on the real GPU, and `wayr-fetch-scenes` from the installed package.
+- [ ] Hardware pass on DRM (`~/t3` = `scripts/hw-run.sh`). First run 2026-12-05:
+      scene, Tab cycling, screen off/wake, screenshots, hidden-window capture, X11
+      (xeyes) and fullscreen all OK. Splat pass 11–14 ms GPU at 1080p, spikes to
+      22 ms: slight stutter when starting to move. wf-recorder got no frames (fixed
+      in e19b6ce, rerun). Still to do: lock steps (needs
+      `security.pam.services.swaylock` on the VM), wf-recorder rerun, fullscreen
+      scanout confirmation (trace-level logs), `wayr-fetch-scenes` from the package.
 - [ ] Create the GitHub release `scenes-v1` with `haussmann.splat` (from
       `~/splats/haussmann/scene.splat`) and `haussmann-license.txt`; check that
       `wayr-fetch-scenes` downloads them (the repo must be public first: assets of a
