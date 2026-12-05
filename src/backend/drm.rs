@@ -719,15 +719,16 @@ fn schedule_powered_off_tick(d: &mut DrmData) {
         return;
     }
     d.idle_redraw_scheduled = true;
-    let res = d
-        .loop_handle
-        .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, state| {
+    let res = d.loop_handle.insert_source(
+        Timer::from_duration(Duration::from_secs(1)),
+        |_, _, state| {
             if let Backend::Drm(d) = &mut state.backend {
                 d.idle_redraw_scheduled = false;
             }
             render(state);
             TimeoutAction::Drop
-        });
+        },
+    );
     if let Err(err) = res {
         tracing::error!(?err, "failed to schedule redraw");
     }

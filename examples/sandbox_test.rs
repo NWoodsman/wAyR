@@ -56,10 +56,20 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
 smithay_client_toolkit::reexports::client::delegate_noop!(State: ignore WpSecurityContextManagerV1);
 smithay_client_toolkit::reexports::client::delegate_noop!(State: ignore WpSecurityContextV1);
 
-fn globals(conn: &Connection) -> anyhow::Result<(BTreeSet<String>, smithay_client_toolkit::reexports::client::globals::GlobalList)> {
+fn globals(
+    conn: &Connection,
+) -> anyhow::Result<(
+    BTreeSet<String>,
+    smithay_client_toolkit::reexports::client::globals::GlobalList,
+)> {
     let (list, mut queue) = registry_queue_init::<State>(conn)?;
     queue.roundtrip(&mut State)?;
-    let names = list.contents().clone_list().into_iter().map(|g| g.interface).collect();
+    let names = list
+        .contents()
+        .clone_list()
+        .into_iter()
+        .map(|g| g.interface)
+        .collect();
     Ok((names, list))
 }
 
@@ -90,9 +100,16 @@ fn main() -> anyhow::Result<()> {
     let (sandboxed, _) = globals(&sandboxed_conn)?;
 
     let hidden: Vec<_> = normal.difference(&sandboxed).collect();
-    println!("normal client: {} globals; sandboxed: {}", normal.len(), sandboxed.len());
+    println!(
+        "normal client: {} globals; sandboxed: {}",
+        normal.len(),
+        sandboxed.len()
+    );
     println!("hidden from the sandboxed client: {hidden:?}");
-    let leaked: Vec<_> = PRIVILEGED.iter().filter(|g| sandboxed.contains(**g)).collect();
+    let leaked: Vec<_> = PRIVILEGED
+        .iter()
+        .filter(|g| sandboxed.contains(**g))
+        .collect();
     drop(close_ours);
     let _ = std::fs::remove_dir_all(&dir);
     if leaked.is_empty() {

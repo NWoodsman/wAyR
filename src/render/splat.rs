@@ -107,7 +107,11 @@ impl SplatRenderer {
             }
             if self.order_seq != Some(splat.order.seq) && splat.order.cloud_id == splat.cloud.id {
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.index_vbo));
-                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytemuck_u32(&splat.order.indices));
+                gl.buffer_sub_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    0,
+                    bytemuck_u32(&splat.order.indices),
+                );
                 gl.bind_buffer(glow::ARRAY_BUFFER, None);
                 self.order_seq = Some(splat.order.seq);
             }
@@ -140,7 +144,9 @@ impl SplatRenderer {
     /// the panels drawn between them count too). Returns whether `end_timing` is due.
     pub unsafe fn begin_timing(&mut self, gl: &glow::Context) -> bool {
         let count = self.count;
-        self.timer.as_mut().is_some_and(|t| unsafe { t.begin(gl, count) })
+        self.timer
+            .as_mut()
+            .is_some_and(|t| unsafe { t.begin(gl, count) })
     }
 
     pub unsafe fn end_timing(&mut self, gl: &glow::Context) {
@@ -169,8 +175,16 @@ impl SplatRenderer {
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::RGBA32UI, TEX_WIDTH, rows);
             // Integer textures can't be filtered: anything but NEAREST leaves them incomplete.
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::NEAREST as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::NEAREST as i32,
+            );
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
             let full_rows = n / SPLATS_PER_ROW;
             let row_words = SPLATS_PER_ROW * WORDS_PER_SPLAT;

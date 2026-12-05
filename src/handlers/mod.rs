@@ -267,18 +267,20 @@ impl smithay::wayland::security_context::SecurityContextHandler for WayrState {
             app_id = ?context.app_id,
             "security context created"
         );
-        let result = self.loop_handle.insert_source(source, move |stream, _, state| {
-            let data = crate::state::ClientState {
-                security_context: Some(context.clone()),
-                ..Default::default()
-            };
-            if let Err(err) = state
-                .display_handle
-                .insert_client(stream, std::sync::Arc::new(data))
-            {
-                tracing::warn!(?err, "failed to insert a sandboxed client");
-            }
-        });
+        let result = self
+            .loop_handle
+            .insert_source(source, move |stream, _, state| {
+                let data = crate::state::ClientState {
+                    security_context: Some(context.clone()),
+                    ..Default::default()
+                };
+                if let Err(err) = state
+                    .display_handle
+                    .insert_client(stream, std::sync::Arc::new(data))
+                {
+                    tracing::warn!(?err, "failed to insert a sandboxed client");
+                }
+            });
         if let Err(err) = result {
             tracing::warn!(?err, "failed to listen on a security context socket");
         }

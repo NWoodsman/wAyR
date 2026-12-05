@@ -466,7 +466,12 @@ impl SceneRenderer {
                 gl.bind_vertex_array(Some(self.quad_vao));
                 set_f32(gl, self.programs.shadow, "u_y_inverted", 0.0);
                 for shadow in shadows {
-                    set_mat4(gl, self.programs.shadow, "u_mvp", &(view_proj * shadow.model));
+                    set_mat4(
+                        gl,
+                        self.programs.shadow,
+                        "u_mvp",
+                        &(view_proj * shadow.model),
+                    );
                     gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
                 }
                 gl.depth_mask(true);

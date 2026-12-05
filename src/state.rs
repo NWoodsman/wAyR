@@ -231,11 +231,10 @@ impl WayrState {
                 Some(&primary_selection_state),
                 client_is_trusted,
             );
-        let session_lock_state =
-            smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(
-                &dh,
-                client_is_trusted,
-            );
+        let session_lock_state = smithay::wayland::session_lock::SessionLockManagerState::new::<
+            Self,
+            _,
+        >(&dh, client_is_trusted);
         let shortcuts_inhibit_state =
             smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState::new::<Self>(
                 &dh,

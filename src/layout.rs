@@ -296,7 +296,10 @@ impl WayrState {
                 pg.origin_px.0 as f32 + pg.size_px.0 as f32 / 2.0,
                 pg.origin_px.1 as f32 + pg.size_px.1 as f32 / 2.0,
             );
-            let loc = (parent_center.0 - size.0 / 2.0, parent_center.1 - size.1 / 2.0);
+            let loc = (
+                parent_center.0 - size.0 / 2.0,
+                parent_center.1 - size.1 / 2.0,
+            );
             let lift = crate::dialogs::DIALOG_LIFT_M * depth as f32;
             let pose = pg.sub_pose(loc, size, lift);
             self.placements.remove(&window);

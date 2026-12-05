@@ -90,7 +90,11 @@ impl Dispatch<ZwlrOutputPowerManagerV1, ()> for WayrState {
             zwlr_output_power_manager_v1::Request::GetOutputPower { id, output } => {
                 let control = data_init.init(id, ());
                 // One output: any other wl_output is a stale one.
-                let ours = state.space.outputs().next().is_some_and(|o| o.owns(&output));
+                let ours = state
+                    .space
+                    .outputs()
+                    .next()
+                    .is_some_and(|o| o.owns(&output));
                 if ours {
                     control.mode(state.output_power.mode());
                     state.output_power.controls.push(control);

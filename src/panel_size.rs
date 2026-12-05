@@ -73,12 +73,19 @@ pub fn centered(area: Rectangle<i32, Logical>, size: Size<i32, Logical>) -> Poin
 impl WayrState {
     /// The window's size factor (1, 1 = the usable area).
     pub fn panel_factor(&self, window: &Window) -> (f32, f32) {
-        self.panel_factors.get(window).copied().unwrap_or((1.0, 1.0))
+        self.panel_factors
+            .get(window)
+            .copied()
+            .unwrap_or((1.0, 1.0))
     }
 
     /// The size the window is configured to: its factor of the usable area, or the whole
     /// usable area while it's shown full-screen in 2D.
-    pub fn window_size(&self, window: &Window, area: Rectangle<i32, Logical>) -> Size<i32, Logical> {
+    pub fn window_size(
+        &self,
+        window: &Window,
+        area: Rectangle<i32, Logical>,
+    ) -> Size<i32, Logical> {
         if self.fill_2d.as_ref() == Some(window) {
             return area.size;
         }

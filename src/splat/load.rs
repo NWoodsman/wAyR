@@ -151,7 +151,9 @@ pub fn parse_ply(bytes: &[u8]) -> Result<SplatCloud> {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
             ["format", "binary_little_endian", _] => format_ok = true,
-            ["format", other, _] => bail!("PLY format {other} is not supported (need binary_little_endian)"),
+            ["format", other, _] => {
+                bail!("PLY format {other} is not supported (need binary_little_endian)")
+            }
             ["element", name, count] => elements.push(Element {
                 name: name.to_string(),
                 count: count.parse().context("PLY element count")?,
@@ -197,7 +199,12 @@ pub fn parse_ply(bytes: &[u8]) -> Result<SplatCloud> {
     };
     let pos = [field("x")?, field("y")?, field("z")?];
     let scale = [field("scale_0")?, field("scale_1")?, field("scale_2")?];
-    let rot = [field("rot_0")?, field("rot_1")?, field("rot_2")?, field("rot_3")?];
+    let rot = [
+        field("rot_0")?,
+        field("rot_1")?,
+        field("rot_2")?,
+        field("rot_3")?,
+    ];
     let opacity = field("opacity")?;
     let dc = [field("f_dc_0")?, field("f_dc_1")?, field("f_dc_2")?];
 
@@ -252,8 +259,18 @@ mod tests {
 
     #[test]
     fn splat_format_decodes() {
-        let mut bytes = splat_record([1.0, 2.0, 3.0], [0.5, 0.25, 0.1], [255, 0, 0, 128], [255, 128, 128, 128]);
-        bytes.extend(splat_record([0.0; 3], [1.0; 3], [0, 255, 0, 255], [128, 255, 128, 128]));
+        let mut bytes = splat_record(
+            [1.0, 2.0, 3.0],
+            [0.5, 0.25, 0.1],
+            [255, 0, 0, 128],
+            [255, 128, 128, 128],
+        );
+        bytes.extend(splat_record(
+            [0.0; 3],
+            [1.0; 3],
+            [0, 255, 0, 255],
+            [128, 255, 128, 128],
+        ));
         let cloud = parse_splat(&bytes).unwrap();
         assert_eq!(cloud.len(), 2);
         assert_eq!(cloud.positions[0], [1.0, 2.0, 3.0]);
@@ -277,11 +294,23 @@ mod tests {
         }
         bytes.extend(b"end_header\n");
         let values = [
-            1.0, -2.0, 3.0, 0.0, 0.0, 0.0, // pos, normal
-            (1.0 - 0.5) / 0.282_094_8, -10.0, 0.0, // dc -> r=1, g=0, b=0.5
+            1.0,
+            -2.0,
+            3.0,
+            0.0,
+            0.0,
+            0.0, // pos, normal
+            (1.0 - 0.5) / 0.282_094_8,
+            -10.0,
+            0.0, // dc -> r=1, g=0, b=0.5
             0.0, // opacity logit -> 0.5
-            0.5f32.ln(), 0.5f32.ln(), 0.5f32.ln(),
-            2.0, 0.0, 0.0, 0.0, // unnormalized identity
+            0.5f32.ln(),
+            0.5f32.ln(),
+            0.5f32.ln(),
+            2.0,
+            0.0,
+            0.0,
+            0.0, // unnormalized identity
         ];
         for v in values {
             bytes.extend(f32::to_le_bytes(v));

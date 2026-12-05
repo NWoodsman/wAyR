@@ -151,7 +151,12 @@ fn main() {
                 let time = kb.start.elapsed().as_millis() as u32;
                 let sign = notches.signum();
                 p.axis_source(wl_pointer::AxisSource::Wheel);
-                p.axis_discrete(time, wl_pointer::Axis::VerticalScroll, 15.0 * sign as f64, sign);
+                p.axis_discrete(
+                    time,
+                    wl_pointer::Axis::VerticalScroll,
+                    15.0 * sign as f64,
+                    sign,
+                );
                 p.frame();
                 queue.roundtrip(&mut App).expect("roundtrip");
                 sleep("80");

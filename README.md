@@ -30,7 +30,7 @@ Design notes are in [`docs/PLAN.md`](docs/PLAN.md), and the development workflow
 ### Rust
 
 - Stable Rust, pinned by [`rust-toolchain.toml`](rust-toolchain.toml). The crate uses
-  **edition 2024**, so you need Rust 1.85 or newer.
+  **edition 2024** and let-chains, so you need Rust 1.88 or newer.
 - Main crates: `smithay` (Wayland server, EGL/GLES, DRM/GBM, libinput, libseat, udev),
   `smithay-client-toolkit` (for the nested backend's connection to the host), `glow`
   (raw GL), `glam` (math), `image` (PNG/JPEG panoramas), `half` (f16 packing for splats),

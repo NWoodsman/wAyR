@@ -115,7 +115,12 @@ mod tests {
 
     #[test]
     fn farthest_first() {
-        let pts = [[0.0, 0.0, -1.0], [0.0, 0.0, -10.0], [3.0, 0.0, 0.0], [0.0, 0.0, 0.5]];
+        let pts = [
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, -10.0],
+            [3.0, 0.0, 0.0],
+            [0.0, 0.0, 0.5],
+        ];
         let order = back_to_front(&pts, [0.0; 3], &mut Scratch::default());
         assert_eq!(order, vec![1, 2, 0, 3]);
     }
@@ -149,7 +154,11 @@ mod tests {
         let pts: Vec<[f32; 3]> = (0..n)
             .map(|i| {
                 let f = i as f32;
-                [(f * 0.618).sin() * 5.0, (f * 0.377).cos() * 3.0, (f * 0.123).sin() * 8.0]
+                [
+                    (f * 0.618).sin() * 5.0,
+                    (f * 0.377).cos() * 3.0,
+                    (f * 0.123).sin() * 8.0,
+                ]
             })
             .collect();
         let mut s = Scratch::default();
@@ -158,6 +167,9 @@ mod tests {
         for i in 0..10 {
             back_to_front(&pts, [i as f32 * 0.1, 0.0, 0.0], &mut s);
         }
-        println!("{n} splats: {:.1} ms per sort", t.elapsed().as_secs_f32() * 100.0);
+        println!(
+            "{n} splats: {:.1} ms per sort",
+            t.elapsed().as_secs_f32() * 100.0
+        );
     }
 }

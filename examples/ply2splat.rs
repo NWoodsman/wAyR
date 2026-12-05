@@ -83,7 +83,11 @@ fn main() -> Result<()> {
         out.push(unit(alpha));
         let q = rot.map(f);
         let len = q.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let q = if len > 1e-6 { q.map(|v| v / len) } else { [1.0, 0.0, 0.0, 0.0] };
+        let q = if len > 1e-6 {
+            q.map(|v| v / len)
+        } else {
+            [1.0, 0.0, 0.0, 0.0]
+        };
         for v in q {
             out.push((v * 128.0 + 128.0).round().clamp(0.0, 255.0) as u8);
         }

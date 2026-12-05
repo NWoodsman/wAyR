@@ -66,7 +66,8 @@ impl SplatCloud {
         let rgba = s.rgba.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u32);
         let c = s.covariance();
         let h = |a: f32, b: f32| {
-            half::f16::from_f32(a).to_bits() as u32 | (half::f16::from_f32(b).to_bits() as u32) << 16
+            half::f16::from_f32(a).to_bits() as u32
+                | (half::f16::from_f32(b).to_bits() as u32) << 16
         };
         self.positions.push(p);
         self.packed.extend_from_slice(&[
@@ -92,7 +93,8 @@ impl SplatCloud {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn splat(&self, i: usize) -> PackedSplat {
         let w = &self.packed[i * WORDS_PER_SPLAT..(i + 1) * WORDS_PER_SPLAT];
-        let half = |u: u32, hi: bool| half::f16::from_bits((u >> if hi { 16 } else { 0 }) as u16).to_f32();
+        let half =
+            |u: u32, hi: bool| half::f16::from_bits((u >> if hi { 16 } else { 0 }) as u16).to_f32();
         PackedSplat {
             rgba: w[3].to_le_bytes(),
             cov: [
@@ -188,7 +190,9 @@ impl SplatEnv {
             .name("splat-load".into())
             .spawn(move || {
                 let started = std::time::Instant::now();
-                let result = load::load(&path).map(Arc::new).map_err(|e| format!("{e:#}"));
+                let result = load::load(&path)
+                    .map(Arc::new)
+                    .map_err(|e| format!("{e:#}"));
                 if let Ok(cloud) = &result {
                     tracing::info!(
                         ?path,
@@ -228,9 +232,10 @@ impl SplatEnv {
             }
             SplatEvent::Sorted(order) => {
                 let current = self.cloud.as_ref().map(|c| c.id);
-                let newer = self.order.as_ref().is_none_or(|o| {
-                    o.cloud_id != order.cloud_id || o.seq < order.seq
-                });
+                let newer = self
+                    .order
+                    .as_ref()
+                    .is_none_or(|o| o.cloud_id != order.cloud_id || o.seq < order.seq);
                 if Some(order.cloud_id) == current && newer {
                     self.order = Some(order);
                 }
@@ -292,7 +297,10 @@ mod tests {
             ..Default::default()
         };
         let m = c.model();
-        assert!(m.transform_point3(Vec3::from(c.origin)).abs_diff_eq(Vec3::new(1.0, 2.0, 3.0), 1e-5));
+        assert!(
+            m.transform_point3(Vec3::from(c.origin))
+                .abs_diff_eq(Vec3::new(1.0, 2.0, 3.0), 1e-5)
+        );
         let up = m.transform_vector3(Vec3::from(c.up)).normalize();
         assert!(up.abs_diff_eq(Vec3::Y, 1e-5), "{up}");
     }

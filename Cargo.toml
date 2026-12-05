@@ -2,7 +2,7 @@
 name = "wayr"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "A 3D spatial Wayland compositor: windows on panels in a panorama or Gaussian-splat scene"
 license = "Apache-2.0"
 repository = "https://github.com/NWoodsman/wAyR"

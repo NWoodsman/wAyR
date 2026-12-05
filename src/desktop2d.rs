@@ -115,10 +115,8 @@ impl WayrState {
         // at `origin`). The view axis must pass through that point of the panel.
         let geo = window.geometry();
         let axis = (
-            geo.loc.x as f32 + (output.loc.x as f32 + output.size.w as f32 / 2.0)
-                - origin.x as f32,
-            geo.loc.y as f32 + (output.loc.y as f32 + output.size.h as f32 / 2.0)
-                - origin.y as f32,
+            geo.loc.x as f32 + (output.loc.x as f32 + output.size.w as f32 / 2.0) - origin.x as f32,
+            geo.loc.y as f32 + (output.loc.y as f32 + output.size.h as f32 / 2.0) - origin.y as f32,
         );
         let panel_center = (
             g.origin_px.0 as f32 + g.size_px.0 as f32 / 2.0,
