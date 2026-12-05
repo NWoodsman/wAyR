@@ -193,6 +193,10 @@ fn send_info(handle: &ZwlrForeignToplevelHandleV1, info: &Info) {
 }
 
 impl GlobalDispatch<ZwlrForeignToplevelManagerV1, ()> for WayrState {
+    fn can_view(client: Client, _global_data: &()) -> bool {
+        crate::state::client_is_trusted(&client)
+    }
+
     fn bind(
         state: &mut Self,
         dh: &DisplayHandle,

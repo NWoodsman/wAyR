@@ -45,6 +45,10 @@ pub fn output_geometry(output: &Output) -> Option<(Size<i32, Physical>, f64)> {
 }
 
 impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for WayrState {
+    fn can_view(client: Client, _global_data: &()) -> bool {
+        crate::state::client_is_trusted(&client)
+    }
+
     fn bind(
         _state: &mut Self,
         _dh: &DisplayHandle,

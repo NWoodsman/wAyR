@@ -252,3 +252,36 @@ impl smithay::wayland::drm_syncobj::DrmSyncobjHandler for WayrState {
     }
 }
 smithay::delegate_drm_syncobj!(WayrState);
+
+/// security-context-v1: a sandbox (Flatpak) opens a listening socket for its app; clients
+/// that connect through it are marked sandboxed and don't see privileged globals
+/// (`client_is_trusted`). The socket is closed when the sandbox closes `close_fd`.
+impl smithay::wayland::security_context::SecurityContextHandler for WayrState {
+    fn context_created(
+        &mut self,
+        source: smithay::wayland::security_context::SecurityContextListenerSource,
+        context: smithay::wayland::security_context::SecurityContext,
+    ) {
+        tracing::info!(
+            engine = ?context.sandbox_engine,
+            app_id = ?context.app_id,
+            "security context created"
+        );
+        let result = self.loop_handle.insert_source(source, move |stream, _, state| {
+            let data = crate::state::ClientState {
+                security_context: Some(context.clone()),
+                ..Default::default()
+            };
+            if let Err(err) = state
+                .display_handle
+                .insert_client(stream, std::sync::Arc::new(data))
+            {
+                tracing::warn!(?err, "failed to insert a sandboxed client");
+            }
+        });
+        if let Err(err) = result {
+            tracing::warn!(?err, "failed to listen on a security context socket");
+        }
+    }
+}
+smithay::delegate_security_context!(WayrState);

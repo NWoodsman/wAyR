@@ -200,8 +200,16 @@ impl WayrState {
         smithay::wayland::shell::xdg::dialog::XdgDialogState::new::<Self>(&dh);
         smithay::wayland::text_input::TextInputManagerState::new::<Self>(&dh);
         smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager::new::<Self>(&dh);
-        // Any client may be the input method for now; security-context will narrow it.
-        smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(&dh, |_| true);
+        // Privileged globals (input method, data-control, capture, window lists, session
+        // lock) are hidden from sandboxed clients: see `client_is_trusted`.
+        smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(
+            &dh,
+            client_is_trusted,
+        );
+        smithay::wayland::security_context::SecurityContextState::new::<Self, _>(
+            &dh,
+            client_is_trusted,
+        );
         crate::handlers::scale::init_globals(&dh);
         let foreign_toplevels = crate::protocols::foreign_toplevel::ForeignToplevelState::new(&dh);
         let workspaces = crate::protocols::workspace::WorkspaceState::new(&dh);
@@ -215,16 +223,17 @@ impl WayrState {
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state =
             smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Self>(&dh);
-        // Every client may use data-control for now; security-context (sandboxed clients)
-        // will narrow this filter.
         let ext_data_control_state =
             smithay::wayland::selection::ext_data_control::DataControlState::new::<Self, _>(
                 &dh,
                 Some(&primary_selection_state),
-                |_| true,
+                client_is_trusted,
             );
         let session_lock_state =
-            smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(&dh, |_| true);
+            smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(
+                &dh,
+                client_is_trusted,
+            );
         let shortcuts_inhibit_state =
             smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState::new::<Self>(
                 &dh,
@@ -237,7 +246,7 @@ impl WayrState {
             smithay::wayland::selection::wlr_data_control::DataControlState::new::<Self, _>(
                 &dh,
                 Some(&primary_selection_state),
-                |_| true,
+                client_is_trusted,
             );
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
 
@@ -595,6 +604,18 @@ fn init_wayland_listener(
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// Set for clients that connected through a security-context listener (Flatpak and
+    /// other sandboxes); they don't get privileged protocols.
+    pub security_context: Option<smithay::wayland::security_context::SecurityContext>,
+}
+
+/// Whether `client` may see privileged globals: data-control, screen and window capture,
+/// window lists, input methods, session lock and security-context itself. Sandboxed
+/// clients (connected through a security context) and unknown clients may not.
+pub fn client_is_trusted(client: &smithay::reexports::wayland_server::Client) -> bool {
+    client
+        .get_data::<ClientState>()
+        .is_some_and(|data| data.security_context.is_none())
 }
 
 impl ClientData for ClientState {

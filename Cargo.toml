@@ -31,4 +31,6 @@ xcursor = "0.3"
 [dev-dependencies]
 # examples/keys.rs: virtual keyboard and pointer for headless input tests.
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
+# examples/sandbox_test.rs: security-context client.
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }

@@ -77,7 +77,10 @@ impl ImageCopyState {
         dh.create_global::<WayrState, ExtForeignToplevelImageCaptureSourceManagerV1, _>(1, ());
         dh.create_global::<WayrState, ExtImageCopyCaptureManagerV1, _>(1, ());
         Self {
-            toplevel_list: ForeignToplevelListState::new::<WayrState>(dh),
+            toplevel_list: ForeignToplevelListState::new_with_filter::<WayrState>(
+                dh,
+                crate::state::client_is_trusted,
+            ),
             handles: HashMap::new(),
             sessions: Vec::new(),
         }
@@ -268,6 +271,10 @@ smithay::delegate_foreign_toplevel_list!(WayrState);
 // --- Source managers ------------------------------------------------------------------
 
 impl GlobalDispatch<ExtOutputImageCaptureSourceManagerV1, ()> for WayrState {
+    fn can_view(client: Client, _global_data: &()) -> bool {
+        crate::state::client_is_trusted(&client)
+    }
+
     fn bind(
         _: &mut Self,
         _: &DisplayHandle,
@@ -304,6 +311,10 @@ impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for WayrState {
 }
 
 impl GlobalDispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for WayrState {
+    fn can_view(client: Client, _global_data: &()) -> bool {
+        crate::state::client_is_trusted(&client)
+    }
+
     fn bind(
         _: &mut Self,
         _: &DisplayHandle,
@@ -363,6 +374,10 @@ impl Dispatch<ExtImageCaptureSourceV1, SourceData> for WayrState {
 // --- Capture manager and sessions -----------------------------------------------------
 
 impl GlobalDispatch<ExtImageCopyCaptureManagerV1, ()> for WayrState {
+    fn can_view(client: Client, _global_data: &()) -> bool {
+        crate::state::client_is_trusted(&client)
+    }
+
     fn bind(
         _: &mut Self,
         _: &DisplayHandle,

@@ -637,9 +637,10 @@ in headless sway:
 - [ ] Idle screen-off on DRM: `wlr-output-power-management` (no smithay module; write
       it like `protocols/foreign_toplevel.rs`) so swayidle can blank the screen.
 - [ ] Cursor sessions in ext-image-copy-capture (currently stopped at once).
-- [ ] security-context-v1: restrict data-control, screencopy, image-copy, foreign
-      toplevel lists and input methods to unsandboxed clients (today all clients get
-      them).
+- [x] security-context-v1 (2026-12-05): clients connected through a security context
+      (Flatpak) don't see data-control, screencopy, image-copy, foreign-toplevel lists,
+      input methods, session lock or security-context (`client_is_trusted`). Tested
+      nested with `examples/sandbox_test.rs`.
 - [ ] Draw xdg-toplevel-icons (a 3D window switcher).
 - [ ] §9.3 polish not started: presentation-time / fifo / commit-timing, pointer
       gestures and tablets, night light (color matrix in the final blit),
