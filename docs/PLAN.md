@@ -652,8 +652,12 @@ in headless sway:
 - [ ] §9.3 polish not started: presentation-time / fifo / commit-timing, pointer
       gestures and tablets, night light (color matrix in the final blit),
       single-pixel-buffer / alpha-modifier / system-bell / toplevel-tag, HDR, drm-lease.
-- [ ] §9.5: reduced-motion option, flat environment on battery, keyboard-only panel
-      cycling, title/close affordances on the panel border.
+- [x] §9.5 (2026-12-05): `[camera] reduced_motion` (flights, the 2D handoff and
+      reflow tweens are instant); `focus-next` / `focus-prev` (Navigate `Tab` /
+      `Shift+Tab` turn to face and focus the next panel on the rostrum; Insert and 2D
+      `Alt+Tab` / `Alt+Shift+Tab`; 2D cycles windows on every rostrum, dialogs skipped).
+- [ ] §9.5 still open: flat environment on battery, title/close affordances on the
+      panel border.
 - [ ] Renderer: M9b (still-camera splat cache, runtime scale, SH colour), M9c (GPU
       sort, `.spz`), M10 (multi-output wide view, after DRM hotplug and per-output
       modes).

@@ -223,12 +223,18 @@ The compositor's own state is kept in `$XDG_STATE_HOME/wayr/` (`rostrums`, `pane
 
 | State | Keys |
 |---|---|
-| Navigate | `W A S D` / arrows to move, `Q E` down/up, `Shift` fast, mouse to look. Click focuses the aimed panel. `I` Insert, `Esc` release the pointer, `Alt+F` 2D, `Ctrl+N` fly to rostrum N, `Ctrl+Shift+N` bind rostrum N to the current view, `Ctrl+L` cycle the layout, `Alt+\` terminal, `Alt+Enter` launcher, `Alt+BackSpace` close, `Ctrl+Shift+R` reset the workspace |
+| Navigate | `W A S D` / arrows to move, `Q E` down/up, `Shift` fast, mouse to look. Click focuses the aimed panel. `I` Insert, `Esc` release the pointer, `Alt+F` 2D, `Ctrl+N` fly to rostrum N, `Ctrl+Shift+N` bind rostrum N to the current view, `Ctrl+L` cycle the layout, `Tab` / `Shift+Tab` face and focus the next / previous panel on this rostrum, `Alt+\` terminal, `Alt+Enter` launcher, `Alt+BackSpace` close, `Ctrl+Shift+R` reset the workspace |
 | Navigate, wheel | `Ctrl+wheel` panel width, `Ctrl+Shift+wheel` panel height, `Shift+Alt+wheel` push/pull the panel |
-| Insert | Keys go to the app. `Alt+I`, or a double click in the top-left hot corner, returns to Navigate. `Alt+F` 2D |
-| 2D | Ordinary desktop input. `Alt+F` returns to 3D |
+| Insert | Keys go to the app. `Alt+I`, or a double click in the top-left hot corner, returns to Navigate. `Alt+F` 2D, `Alt+Tab` / `Alt+Shift+Tab` next / previous panel |
+| 2D | Ordinary desktop input. `Alt+F` returns to 3D, `Alt+Tab` / `Alt+Shift+Tab` show the next / previous window |
 
-You can rebind all of these under `[bindings.*]` in the config.
+You can rebind all of these under `[bindings.*]` in the config. Every action has a
+key, so wAyR can be used without a mouse.
+
+If camera motion makes you uncomfortable, set `reduced_motion = true` under `[camera]`:
+rostrum flights, the 2D handoff and layout reflows then happen instantly. `Alt+F` then
+gives you a flat 2D desktop, and `Alt+Tab` moves between windows without going back
+to 3D.
 
 ### Environment variables
 

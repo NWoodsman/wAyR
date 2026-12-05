@@ -212,6 +212,8 @@ impl WayrState {
             Action::CloseAimed => self.close_aimed(),
             Action::ResetWorkspace => self.reset_workspace(),
             Action::Toggle2D => self.toggle_2d(),
+            Action::FocusNext => self.cycle_focus(1),
+            Action::FocusPrev => self.cycle_focus(-1),
             Action::Exec(cmd) => self.spawn(&cmd),
         }
     }
@@ -290,6 +292,58 @@ impl WayrState {
     }
 
     /// Alt+Backspace: ask the panel under the reticle to close (the client may confirm).
+    /// Keyboard-only focus (`focus-next` / `focus-prev`). In 3D: the next panel on the
+    /// current rostrum, in index order, gets the focus and the camera turns to face it.
+    /// In 2D: the next window (any rostrum) is shown instead. Dialogs are skipped; their
+    /// parent brings them along.
+    fn cycle_focus(&mut self, step: isize) {
+        let in_2d = self.view == ViewMode::Desktop2D;
+        let candidates: Vec<smithay::desktop::Window> = self
+            .panels
+            .iter()
+            .filter(|w| self.parent_window(w).is_none())
+            .filter(|w| in_2d || self.rostrum_of(w) == self.rostrums.current)
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let current = if in_2d {
+            self.desktop_window.clone()
+        } else {
+            self.focused.clone()
+        }
+        .map(|w| self.root_window(&w));
+        let next = match current.and_then(|c| candidates.iter().position(|w| *w == c)) {
+            Some(i) => (i as isize + step).rem_euclid(candidates.len() as isize) as usize,
+            None if step > 0 => 0,
+            None => candidates.len() - 1,
+        };
+        let window = candidates[next].clone();
+        tracing::info!(id = ?self.window_id(&window), "focus cycled");
+        if in_2d {
+            self.activate_window(&window, "focus-cycle");
+            return;
+        }
+        self.focus_window(Some(&self.focus_target(&window)));
+        let geoms = self.panel_geometry();
+        if let Some((_, geom)) = geoms.iter().find(|(w, _)| *w == window) {
+            let from = crate::rostrum::Pose::of(&self.camera);
+            let d = geom.pose.position - self.camera.position;
+            if d.length_squared() > 1e-6 {
+                let d = d.normalize();
+                let to = crate::rostrum::Pose {
+                    position: self.camera.position,
+                    yaw: (-d.x).atan2(-d.z),
+                    pitch: d.y.clamp(-1.0, 1.0).asin(),
+                };
+                self.rostrums.fly_to(from, to);
+                self.held_keys.clear();
+            }
+        }
+        self.scene_dirty = true;
+    }
+
     fn close_aimed(&mut self) {
         let geoms = self.panel_geometry();
         let Some(window) = self.aimed_panel(&geoms) else {
@@ -388,7 +442,7 @@ impl WayrState {
         // not the fly-in to 2D.
         if self.rostrums.flying() {
             if local == Vec3::ZERO || self.pending_2d.is_some() {
-                if let Some(pose) = self.rostrums.step() {
+                if let Some(pose) = self.rostrums.step(self.flight_secs()) {
                     self.camera.position = pose.position;
                     self.camera.yaw = pose.yaw;
                     self.camera.pitch = pose.pitch;
@@ -715,6 +769,15 @@ impl WayrState {
 }
 
 impl WayrState {
+    /// How long a camera flight lasts: instant with `[camera] reduced_motion`.
+    pub fn flight_secs(&self) -> f32 {
+        if self.config.file.camera.reduced_motion {
+            0.0
+        } else {
+            crate::rostrum::FLIGHT_SECS
+        }
+    }
+
     /// The keyboard-shortcuts inhibitor of the surface with keyboard focus, if any.
     fn focused_inhibitor(
         &self,

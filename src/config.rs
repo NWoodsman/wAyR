@@ -173,6 +173,9 @@ pub struct CameraConfig {
     pub fast_multiplier: f32,
     /// Degrees per mouse count.
     pub look_sensitivity: f32,
+    /// No camera flights or panel tweens: rostrum jumps, the 2D handoff and reflows
+    /// happen at once (for people prone to motion sickness).
+    pub reduced_motion: bool,
 }
 
 impl Default for CameraConfig {
@@ -182,6 +185,7 @@ impl Default for CameraConfig {
             move_speed: 1.5,
             fast_multiplier: 3.0,
             look_sensitivity: 0.12,
+            reduced_motion: false,
         }
     }
 }
@@ -383,9 +387,20 @@ const DEFAULT_NAVIGATE: &[(&str, &str)] = &[
     ("Alt+Return", "launcher"),
     ("Alt+BackSpace", "close"),
     ("Ctrl+Shift+R", "reset-workspace"),
+    ("Tab", "focus-next"),
+    ("Shift+Tab", "focus-prev"),
 ];
-const DEFAULT_INSERT: &[(&str, &str)] = &[("Alt+I", "navigate"), ("Alt+F", "toggle-2d")];
-const DEFAULT_DESKTOP2D: &[(&str, &str)] = &[("Alt+F", "toggle-2d")];
+const DEFAULT_INSERT: &[(&str, &str)] = &[
+    ("Alt+I", "navigate"),
+    ("Alt+F", "toggle-2d"),
+    ("Alt+Tab", "focus-next"),
+    ("Alt+Shift+Tab", "focus-prev"),
+];
+const DEFAULT_DESKTOP2D: &[(&str, &str)] = &[
+    ("Alt+F", "toggle-2d"),
+    ("Alt+Tab", "focus-next"),
+    ("Alt+Shift+Tab", "focus-prev"),
+];
 
 // --- Resolved form ------------------------------------------------------------------
 
@@ -614,6 +629,8 @@ pub enum Action {
     Launcher,
     CloseAimed,
     ResetWorkspace,
+    FocusNext,
+    FocusPrev,
     Exec(String),
 }
 
@@ -635,6 +652,8 @@ impl Action {
             "launcher" => Self::Launcher,
             "close" => Self::CloseAimed,
             "reset-workspace" => Self::ResetWorkspace,
+            "focus-next" => Self::FocusNext,
+            "focus-prev" => Self::FocusPrev,
             other => return Err(format!("unknown action {other:?}")),
         }))
     }

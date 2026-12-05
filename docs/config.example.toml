@@ -9,6 +9,7 @@ fov_y = 70.0             # vertical field of view, degrees
 move_speed = 1.5         # meters per second
 fast_multiplier = 3.0    # speed factor while a `fast` key is held
 look_sensitivity = 0.12  # degrees per mouse count
+reduced_motion = false   # true: rostrum jumps, the 2D handoff and reflows are instant
 
 [environment]
 # Equirectangular panorama (read at startup; WAYR_PANORAMA overrides). Without one,
@@ -110,7 +111,8 @@ repeat_delay = 200            # ms before repeating
 # 0 is rostrum 10. Modifiers: Ctrl, Alt, Shift, Super.
 #
 # Actions: insert, navigate, release-pointer, toggle-2d, rostrum-go, rostrum-bind,
-#          layout-cycle, terminal, launcher, close, reset-workspace, "exec <command>", none
+#          layout-cycle, terminal, launcher, close, reset-workspace, focus-next,
+#          focus-prev, "exec <command>", none
 [bindings.navigate]       # 3D, looking around (keys never reach apps)
 "I" = "insert"
 "Escape" = "release-pointer"
@@ -122,14 +124,20 @@ repeat_delay = 200            # ms before repeating
 "Alt+Return" = "launcher"
 "Alt+BackSpace" = "close"
 "Ctrl+Shift+R" = "reset-workspace"  # keep rostrum 1, unbind the rest, gather windows there
+"Tab" = "focus-next"                 # face and focus the next panel on this rostrum
+"Shift+Tab" = "focus-prev"
 # "Alt+B" = "exec foot -e btop"
 
 [bindings.insert]         # 3D, typing into the focused window (unbound keys go to it)
 "Alt+I" = "navigate"
 "Alt+F" = "toggle-2d"
+"Alt+Tab" = "focus-next"
+"Alt+Shift+Tab" = "focus-prev"
 
 [bindings.desktop2d]      # 2D (unbound keys go to the window)
 "Alt+F" = "toggle-2d"
+"Alt+Tab" = "focus-next"            # show the next window (any rostrum)
+"Alt+Shift+Tab" = "focus-prev"
 # "Super+{digit}" = "rostrum-go"   # leave 2D and fly
 
 # Movement keys are physical positions, named as on a US keyboard (letters, digits,

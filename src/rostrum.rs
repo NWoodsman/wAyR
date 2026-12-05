@@ -13,7 +13,7 @@ use crate::scene::{Camera, layout::LayoutKind};
 
 pub const SLOTS: usize = 10;
 /// Seconds for a flight between rostrums.
-const FLIGHT_SECS: f32 = 0.6;
+pub const FLIGHT_SECS: f32 = 0.6;
 
 /// A stored viewpoint: where the camera stands and where it looks.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -188,10 +188,15 @@ impl Rostrums {
         self.flight.is_some()
     }
 
-    /// Advance a flight: the camera pose for now, or None if not flying.
-    pub fn step(&mut self) -> Option<Pose> {
+    /// Advance a flight lasting `secs` (0: arrive at once): the camera pose for now, or
+    /// None if not flying.
+    pub fn step(&mut self, secs: f32) -> Option<Pose> {
         let flight = self.flight.as_ref()?;
-        let t = (flight.start.elapsed().as_secs_f32() / FLIGHT_SECS).min(1.0);
+        let t = if secs > 0.0 {
+            (flight.start.elapsed().as_secs_f32() / secs).min(1.0)
+        } else {
+            1.0
+        };
         let e = t * t * (3.0 - 2.0 * t); // smoothstep
         let (a, b) = (flight.from, flight.to);
         let pose = Pose {

@@ -396,8 +396,9 @@ impl WayrState {
         let Some(tween) = self.tweens.get(window) else {
             return target;
         };
+        let reduced = self.config.file.camera.reduced_motion;
         let t = (now - tween.start).as_secs_f32() / TWEEN_SECS;
-        if t >= 1.0 {
+        if reduced || t >= 1.0 {
             self.tweens.remove(window);
             return target;
         }
