@@ -57,6 +57,9 @@
           # portal choice for XDG_CURRENT_DESKTOP=wAyR.
           postInstall = ''
             install -Dm755 data/wayr-session $out/bin/wayr-session
+            install -Dm755 scripts/fetch-scenes.sh $out/bin/wayr-fetch-scenes
+            wrapProgram $out/bin/wayr-fetch-scenes \
+              --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.curl pkgs.coreutils ]}
             install -Dm644 data/wayr.desktop $out/share/wayland-sessions/wayr.desktop
             substituteInPlace $out/share/wayland-sessions/wayr.desktop \
               --replace-fail "Exec=wayr-session" "Exec=$out/bin/wayr-session"

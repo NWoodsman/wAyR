@@ -302,6 +302,14 @@ World convention: right-handed, **Y up, −Z forward, units in meters**.
 
 ### Environment: Gaussian splats
 
+**The default scene.** Run `wayr-fetch-scenes` (from a checkout:
+`scripts/fetch-scenes.sh`) once to download the default scene, an empty Parisian
+apartment room (96 MB), into `~/.local/share/wayr/scenes/haussmann/`. wAyR uses it
+whenever the config has no `[environment.splat]` table. `[environment] scene = "none"`
+turns it off. The scene is licensed **CC BY-NC 4.0** (non-commercial use only), not
+under wAyR's license; see [`CREDITS.md`](CREDITS.md). Your own captures go in
+`[environment.splat]`.
+
 wAyR can draw a 3D Gaussian Splatting capture instead of (or over) the panorama
 (`src/splat/`, `src/render/splat.rs`):
 
@@ -437,5 +445,6 @@ docs/                design plan, dev guide, example config
 
 wAyR is licensed under the [Apache License, Version 2.0](LICENSE).
 
-Scenes downloaded by `scripts/fetch-scenes.sh` are not part of wAyR and keep their own
-licenses; see [`CREDITS.md`](CREDITS.md).
+Scenes downloaded by `wayr-fetch-scenes` (`scripts/fetch-scenes.sh`) are not part of
+wAyR and keep their own licenses; see [`CREDITS.md`](CREDITS.md). The default scene is
+CC BY-NC 4.0: free for non-commercial use only.

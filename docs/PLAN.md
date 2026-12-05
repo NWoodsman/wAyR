@@ -442,8 +442,16 @@ M8 can move earlier if nested mouselook (M2) proves too awkward.
 ## 8. Future: scene distribution and licensing
 - Splat scenes are large (hundreds of MB) and stay **out of the git repo**: `nix develop`
   copies tracked files into the Nix store, and Git LFS bandwidth is metered on GitHub.
-- Host redistributable scenes as **GitHub Release assets**; `scripts/fetch-scenes.sh`
-  downloads them into `~/splats/` and verifies SHA-256 checksums.
+- Host redistributable scenes as **GitHub Release assets** under their own tag
+  (`scenes-v1`, no bandwidth metering, 2 GiB per file); `scripts/fetch-scenes.sh`
+  (packaged as `wayr-fetch-scenes`) downloads them into
+  `$XDG_DATA_HOME/wayr/scenes/<name>/`, verifies SHA-256 checksums and writes the
+  placement (`scene.toml`). `[environment] scene` (default `haussmann`) uses it when
+  there is no `[environment.splat]`.
+- Default scene (2026-12-05): "SA3D – Dataset – Haussmann" by Stéphane Agullo
+  (https://superspl.at/scene/d5cac1c1), **CC BY-NC 4.0**, converted to `.splat` with
+  `examples/ply2splat.rs` (96 MB, 3M splats). Release assets: `haussmann.splat`,
+  `haussmann-license.txt`.
 - `CREDITS.md` lists each scene's author, source URL, license (and license URL), and any
   changes made (conversion, cropping, reorientation), as CC BY 4.0 requires. Keep the
   original `license.txt` beside each scene.

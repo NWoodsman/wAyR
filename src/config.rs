@@ -190,13 +190,72 @@ impl Default for CameraConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EnvironmentConfig {
     /// Equirectangular image; `~` is expanded. Read at startup (WAYR_PANORAMA overrides).
     pub panorama: Option<String>,
+    /// A downloaded scene (`wayr-fetch-scenes`), used when there is no
+    /// `[environment.splat]`: `$XDG_DATA_HOME/wayr/scenes/<name>/scene.toml` holds its
+    /// placement. "none" turns it off.
+    pub scene: String,
     /// Gaussian splat scene drawn instead of the panorama (WAYR_SPLAT overrides the path).
     pub splat: Option<SplatConfig>,
+}
+
+impl Default for EnvironmentConfig {
+    fn default() -> Self {
+        Self {
+            panorama: None,
+            scene: DEFAULT_SCENE.to_string(),
+            splat: None,
+        }
+    }
+}
+
+/// The scene `scripts/fetch-scenes.sh` downloads by default.
+pub const DEFAULT_SCENE: &str = "haussmann";
+
+/// `$XDG_DATA_HOME/wayr/scenes` (default `~/.local/share/wayr/scenes`).
+pub fn scenes_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(base.join("wayr/scenes"))
+}
+
+/// The placement of a downloaded scene: `<scenes_dir>/<name>/scene.toml`, which has the
+/// keys of `[environment.splat]`; a relative `path` is relative to the scene's directory.
+fn scene_placement(name: &str) -> Option<SplatConfig> {
+    if name.is_empty() || name == "none" {
+        return None;
+    }
+    let dir = scenes_dir()?.join(name);
+    let file = dir.join("scene.toml");
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                tracing::info!(
+                    scene = name,
+                    "scene not downloaded (run wayr-fetch-scenes); using the test environment"
+                );
+            } else {
+                tracing::warn!(file = %file.display(), %err, "can't read the scene");
+            }
+            return None;
+        }
+    };
+    let mut splat: SplatConfig = match toml::from_str(&text) {
+        Ok(splat) => splat,
+        Err(err) => {
+            tracing::warn!(file = %file.display(), %err, "bad scene placement");
+            return None;
+        }
+    };
+    let path = splat.path.as_deref().unwrap_or("scene.splat");
+    splat.path = Some(dir.join(path).to_string_lossy().into_owned());
+    Some(splat)
 }
 
 /// Placement of a splat scene in the world. Captures come in arbitrary units and
@@ -444,7 +503,10 @@ impl Config {
         Self::resolve(file)
     }
 
-    fn resolve(file: ConfigFile) -> Result<Self, String> {
+    fn resolve(mut file: ConfigFile) -> Result<Self, String> {
+        if file.environment.splat.is_none() {
+            file.environment.splat = scene_placement(&file.environment.scene);
+        }
         let layout = |name: &str| {
             LayoutKind::from_name(name)
                 .ok_or_else(|| format!("unknown layout {name:?} (free, tile, row)"))
