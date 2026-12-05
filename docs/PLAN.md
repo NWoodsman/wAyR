@@ -620,6 +620,9 @@ in headless sway:
       environment reaches systemd (`systemctl --user show-environment`), portals start,
       `wayr-session.target` stops on exit.
 - [ ] Fullscreen direct scanout in 2D (`drm_info` / logs).
+- [ ] Screen off: `wayr msg power off` blanks the monitor (it may report no signal),
+      a key press brings it back with the same view; `swaylock` while off is confirmed
+      and shows on wake.
 - [ ] X11 apps via xwayland-satellite on the real session (Steam, an Electron app).
 
 **Not yet exercised with a real client:**
@@ -634,8 +637,12 @@ in headless sway:
 - [ ] xdg-foreign-v2 (portal dialogs, e.g. the GTK file chooser opened through
       xdg-desktop-portal, find their parent and float in front of it like `set_parent`
       dialogs).
-- [ ] Idle screen-off on DRM: `wlr-output-power-management` (no smithay module; write
-      it like `protocols/foreign_toplevel.rs`) so swayidle can blank the screen.
+- [x] Idle screen-off (2026-12-05): `wlr-output-power-management`
+      (`src/protocols/output_power.rs`) and `wayr msg power on|off|toggle`. On DRM, off
+      = `DrmCompositor::clear()` (DPMS off, stays off across VT switches), frame
+      callbacks at 1 Hz, a lock is confirmed at once; any input turns it back on.
+      Nested only reports the mode. Tested nested with `wlopm` and the IPC; DPMS itself
+      needs a hardware test.
 - [ ] Cursor sessions in ext-image-copy-capture (currently stopped at once).
 - [x] security-context-v1 (2026-12-05): clients connected through a security context
       (Flatpak) don't see data-control, screencopy, image-copy, foreign-toplevel lists,

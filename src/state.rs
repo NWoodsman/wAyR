@@ -154,6 +154,7 @@ pub struct WayrState {
     /// Screen and window capture (wlr-screencopy, ext-image-copy-capture).
     pub capture: crate::protocols::capture::CaptureState,
     pub image_copy: crate::protocols::image_copy::ImageCopyState,
+    pub output_power: crate::protocols::output_power::OutputPowerState,
     pub shm_state: ShmState,
     pub dmabuf_state: DmabufState,
     pub dmabuf_global: Option<DmabufGlobal>,
@@ -215,6 +216,7 @@ impl WayrState {
         let workspaces = crate::protocols::workspace::WorkspaceState::new(&dh);
         crate::protocols::screencopy::init(&dh);
         let image_copy = crate::protocols::image_copy::ImageCopyState::new(&dh);
+        let output_power = crate::protocols::output_power::OutputPowerState::new(&dh);
         let layer_shell_state =
             smithay::wayland::shell::wlr_layer::WlrLayerShellState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
@@ -335,6 +337,7 @@ impl WayrState {
             workspaces,
             capture: Default::default(),
             image_copy,
+            output_power,
             shm_state,
             dmabuf_state,
             dmabuf_global: None,

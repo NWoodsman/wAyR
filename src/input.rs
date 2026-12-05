@@ -709,6 +709,8 @@ impl WayrState {
     /// Any user input: resets ext-idle-notify timers (swayidle, hypridle).
     fn note_activity(&mut self) {
         self.idle_notifier_state.notify_activity(&self.seat);
+        // Input wakes a display that was turned off for idleness.
+        self.set_output_power(true);
     }
 }
 

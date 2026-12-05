@@ -76,6 +76,14 @@ impl Backend {
         }
     }
 
+    /// Display power (wlr-output-power-management). DRM: DPMS off / back on. Nested: the
+    /// host window keeps showing the last frame.
+    pub fn set_output_power(&mut self, on: bool) {
+        if let Backend::Drm(data) = self {
+            data.set_output_power(on);
+        }
+    }
+
     /// Flush outgoing requests to the host/display (called once per event-loop iteration).
     pub fn flush(&self) {
         match self {

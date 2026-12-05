@@ -15,6 +15,7 @@
 //! | `{"cmd":"bind","number":N}` | bind rostrum N to the current view |
 //! | `{"cmd":"layout","value":"cycle"\|"free"\|"tile"\|"row"}` (optional `"number"`) | set the current (or given) rostrum's layout |
 //! | `{"cmd":"view","value":"toggle"\|"2d"\|"3d"}` | switch between 3D and 2D |
+//! | `{"cmd":"power","value":"on"\|"off"\|"toggle"}` | turn the display on or off (DPMS on DRM); replies `{"on": bool}` |
 //! | `{"cmd":"exec","command":"..."}` | run a command as a client |
 //! | `{"cmd":"reload"}` | reload the config file |
 //! | `{"cmd":"reset"}` | reset workspace (Ctrl+Shift+R) |
@@ -193,6 +194,20 @@ impl WayrState {
                 }
                 Ok(json!({}))
             }
+            "power" => {
+                let value = request
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or("toggle");
+                let on = match value {
+                    "toggle" => self.output_power.off,
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("unknown power {other:?} (on, off, toggle)")),
+                };
+                self.set_output_power(on);
+                Ok(json!({ "on": on }))
+            }
             "exec" => {
                 let command = request
                     .get("command")
@@ -317,6 +332,8 @@ fn request_from_args(args: &[String]) -> Result<Value, String> {
         ("layout", [v, n]) => json!({ "cmd": "layout", "value": v, "number": num(n)? }),
         ("view", []) => json!({ "cmd": "view", "value": "toggle" }),
         ("view", [v]) => json!({ "cmd": "view", "value": v }),
+        ("power", []) => json!({ "cmd": "power", "value": "toggle" }),
+        ("power", [v]) => json!({ "cmd": "power", "value": v }),
         ("focus", [r, i]) => json!({ "cmd": "focus", "id": [num(r)?, num(i)?] }),
         ("focus", [app_id]) => json!({ "cmd": "focus", "app_id": app_id }),
         ("exec", words) if !words.is_empty() => {

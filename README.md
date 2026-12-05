@@ -190,7 +190,25 @@ wayr msg layout row         # or cycle / free / tile
 wayr msg focus firefox      # by app id, or: wayr msg focus 2 1
 wayr msg view 2d            # toggle / 2d / 3d
 wayr msg exec foot -e htop
+wayr msg power off          # display off (DPMS on DRM); input or `power on` wakes it
 ```
+
+### Idle, lock and screen off
+
+wAyR supports `ext-idle-notify`, `ext-session-lock` and `wlr-output-power-management`,
+so swayidle, swaylock and `wlopm` work as they do on sway. For example, in `[startup]`:
+
+```sh
+swayidle -w timeout 300 'swaylock -f' \
+            timeout 600 'wayr msg power off' resume 'wayr msg power on' \
+            before-sleep 'swaylock -f'
+```
+
+Any key or pointer motion also turns the display back on.
+
+Sandboxed clients (Flatpak, through `security-context-v1`) can't capture the screen,
+read the clipboard in the background, list windows, act as an input method, lock the
+session or turn the display off.
 
 ### Configuration
 

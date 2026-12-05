@@ -97,6 +97,9 @@ pub struct DrmData {
     active: bool,
     /// A frame is queued; wait for its vblank.
     frame_pending: bool,
+    /// The display was turned off (wlr-output-power-management): the CRTC is cleared
+    /// and nothing renders until it's turned back on.
+    powered_off: bool,
     idle_redraw_scheduled: bool,
     loop_handle: LoopHandle<'static, WayrState>,
     scene_id: Id,
@@ -117,6 +120,23 @@ impl DrmData {
     pub fn apply_input_config(&mut self, input: &crate::config::InputConfig) {
         for device in &mut self.devices {
             configure_device(device, input);
+        }
+    }
+
+    pub fn set_output_power(&mut self, on: bool) {
+        if on == !self.powered_off {
+            return;
+        }
+        self.powered_off = !on;
+        if on {
+            // The next queued frame re-enables the CRTC; queue one now.
+            self.frame_pending = false;
+            self.loop_handle.insert_idle(render);
+        } else if self.active {
+            if let Err(err) = self.compositor.clear() {
+                tracing::warn!(?err, "DPMS off failed");
+            }
+            self.frame_pending = false;
         }
     }
 
@@ -268,6 +288,7 @@ pub fn init(
             active: true,
             frame_pending: false,
             idle_redraw_scheduled: false,
+            powered_off: false,
             loop_handle: event_loop.handle(),
             scene_id: Id::new(),
             scene_commit: CommitCounter::default(),
@@ -559,6 +580,11 @@ fn resume(state: &mut WayrState) {
         tracing::warn!(?err, "DRM compositor reset failed");
     }
     d.compositor.reset_buffers();
+    if d.powered_off
+        && let Err(err) = d.compositor.clear()
+    {
+        tracing::warn!(?err, "DPMS off after resume failed");
+    }
     d.active = true;
     d.frame_pending = false;
     state.scene_dirty = true;
@@ -687,6 +713,26 @@ fn warn_if_no_flip(d: &mut DrmData) {
     }
 }
 
+/// While the display is off: wake once a second for frame callbacks (like hidden panels).
+fn schedule_powered_off_tick(d: &mut DrmData) {
+    if d.idle_redraw_scheduled {
+        return;
+    }
+    d.idle_redraw_scheduled = true;
+    let res = d
+        .loop_handle
+        .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, state| {
+            if let Backend::Drm(d) = &mut state.backend {
+                d.idle_redraw_scheduled = false;
+            }
+            render(state);
+            TimeoutAction::Drop
+        });
+    if let Err(err) = res {
+        tracing::error!(?err, "failed to schedule redraw");
+    }
+}
+
 fn schedule_idle_redraw(d: &mut DrmData) {
     if d.idle_redraw_scheduled {
         return;
@@ -718,6 +764,14 @@ fn render(state: &mut WayrState) {
             return;
         };
         if !d.active || d.frame_pending {
+            return;
+        }
+        if d.powered_off {
+            // Nothing is shown: keep clients ticking slowly, and a lock needs no frame.
+            schedule_powered_off_tick(d);
+            let output = d.output.clone();
+            frame::send_frame_callbacks(state, &output, time);
+            state.confirm_lock();
             return;
         }
         // The 3D pass has no damage tracking: only redraw when something changed.
