@@ -72,7 +72,13 @@
               --set-default XCURSOR_SIZE 24 \
               --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.xwayland-satellite pkgs.xwayland ]}
           '';
-          meta.mainProgram = "wayr";
+          meta = {
+            description = "3D spatial Wayland compositor";
+            homepage = "https://github.com/NWoodsman/wAyR";
+            license = pkgs.lib.licenses.asl20;
+            platforms = pkgs.lib.platforms.linux;
+            mainProgram = "wayr";
+          };
         };
       in
       {

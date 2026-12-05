@@ -2,6 +2,13 @@
 name = "wayr"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "A 3D spatial Wayland compositor: windows on panels in a panorama or Gaussian-splat scene"
+license = "Apache-2.0"
+repository = "https://github.com/NWoodsman/wAyR"
+readme = "README.md"
+keywords = ["wayland", "compositor", "smithay", "3d", "gaussian-splatting"]
+categories = ["gui"]
 
 [dependencies]
 anyhow = "1.0.105"

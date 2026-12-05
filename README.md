@@ -406,3 +406,12 @@ src/
 examples/keys.rs     virtual keyboard/pointer for headless input tests
 docs/                design plan, dev guide, example config
 ```
+
+---
+
+## License
+
+wAyR is licensed under the [Apache License, Version 2.0](LICENSE).
+
+Scenes downloaded by `scripts/fetch-scenes.sh` are not part of wAyR and keep their own
+licenses; see [`CREDITS.md`](CREDITS.md).
