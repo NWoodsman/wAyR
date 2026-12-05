@@ -70,7 +70,10 @@ if [[ -n $id ]]; then
   sleep 2
   grim -T "$id" "$OUT/hidden-clock-2.png" && echo "   hidden-clock-2.png"
 fi
-timeout -s INT 5 wf-recorder -f "$OUT/recording.mp4" >"$OUT/wf-recorder.log" 2>&1
+# wf-recorder needs the screen to change (it waits for a frame after SIGINT too).
+( for _ in $(seq 7); do printf '.'; sleep 1; done ) &
+timeout -s INT -k 2 5 wf-recorder -f "$OUT/recording.mp4" >"$OUT/wf-recorder.log" 2>&1
+wait; echo
 echo "   recording.mp4 ($(du -h "$OUT/recording.mp4" 2>/dev/null | cut -f1))"
 ask capture-done "Did the captures run without visible glitches on screen?"
 
@@ -124,3 +127,4 @@ ask fullscreen "Did it cover the whole screen, and close cleanly?"
 kill $CLOCK 2>/dev/null
 say "Done" "Results: $RESULTS" "Quit wAyR with Ctrl+Alt+BackSpace."
 cat "$RESULTS"
+read -r -p "   (this terminal stays open until you press Enter) " _

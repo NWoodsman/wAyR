@@ -3,14 +3,14 @@
 # in it, then a few checks through real clients. Run from the dev shell with the test
 # clients on PATH:
 #
-#   nix develop -c nix shell nixpkgs#sway nixpkgs#grim nixpkgs#wlopm nixpkgs#foot \
+#   nix develop -c nix shell nixpkgs#sway nixpkgs#grim nixpkgs#wlopm nixpkgs#foot nixpkgs#wf-recorder \
 #     -c scripts/headless-test.sh
 #
 # Logs and screenshots go to $WAYR_TEST_DIR (default: a new temporary directory).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-for tool in sway grim wlopm foot; do
+for tool in sway grim wlopm foot wf-recorder; do
   command -v "$tool" >/dev/null || { echo "missing $tool (see the usage above)"; exit 2; }
 done
 cargo build -q --bin wayr --examples || exit 2
@@ -75,6 +75,10 @@ check "Tab focuses another panel" test "$(focused_id)" != "$first"
 keys shift+tab sleep:300 >/dev/null 2>&1
 check "Shift+Tab goes back" test "$(focused_id)" == "$first"
 check "screenshot (wlr-screencopy)" grim "$OUT/screencopy.png"
+# wf-recorder waits for one more frame after SIGINT: keep something changing.
+msg exec "foot -e sh -c 'while :; do date +%T.%N; sleep 0.1; done'" >/dev/null
+sleep 1
+check "recording (wf-recorder, copy_with_damage)" bash -c "timeout -s INT -k 2 3 wf-recorder -f '$OUT/rec.mp4' >/dev/null 2>&1; test -s '$OUT/rec.mp4'"
 check "host screenshot" bash -c "WAYLAND_DISPLAY=$HOST grim '$OUT/host.png'"
 
 echo "$failed failed"

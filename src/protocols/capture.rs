@@ -130,6 +130,10 @@ pub struct Pending {
 pub struct CaptureState {
     pending: Vec<Pending>,
     clock: Clock<Monotonic>,
+    /// wlr-screencopy clients that already got a `copy_with_damage` frame. A client's
+    /// first one is served at once, as if everything changed (as wlroots does):
+    /// recorders such as wf-recorder otherwise wait forever on a still screen.
+    pub damage_seen: std::collections::HashSet<smithay::reexports::wayland_server::backend::ClientId>,
 }
 
 impl Default for CaptureState {
@@ -137,6 +141,7 @@ impl Default for CaptureState {
         Self {
             pending: Vec::new(),
             clock: Clock::new(),
+            damage_seen: Default::default(),
         }
     }
 }

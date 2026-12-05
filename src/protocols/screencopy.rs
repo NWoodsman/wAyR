@@ -138,7 +138,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for WayrState {
 impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for WayrState {
     fn request(
         state: &mut Self,
-        _client: &Client,
+        client: &Client,
         frame: &ZwlrScreencopyFrameV1,
         request: zwlr_screencopy_frame_v1::Request,
         data: &FrameData,
@@ -170,19 +170,21 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for WayrState {
             );
             return;
         }
+        // A client's first copy_with_damage counts as fully damaged.
+        let wait_for_damage = with_damage && !state.capture.damage_seen.insert(client.id());
         state.capture.push(Pending {
             buffer,
             source: Source::Output {
                 region,
                 cursor: data.overlay_cursor,
             },
-            wait_for_damage: with_damage,
+            wait_for_damage,
             reply: Reply::Wlr {
                 frame: frame.clone(),
                 with_damage,
             },
         });
-        if !with_damage {
+        if !wait_for_damage {
             // Serve it with the next frame, even if nothing moves.
             state.scene_dirty = true;
         }

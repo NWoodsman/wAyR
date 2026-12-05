@@ -117,7 +117,7 @@ output power and wake on input, windows, Tab focus cycling, screencopy) and prin
 `ok` / `FAIL` per check:
 
 ```sh
-nix develop -c nix shell nixpkgs#sway nixpkgs#grim nixpkgs#wlopm nixpkgs#foot \
+nix develop -c nix shell nixpkgs#sway nixpkgs#grim nixpkgs#wlopm nixpkgs#foot nixpkgs#wf-recorder \
   -c scripts/headless-test.sh
 ```
 
