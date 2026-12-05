@@ -671,14 +671,30 @@ in headless sway:
       modes).
 
 **Housekeeping:**
-- [ ] The repo isn't uniformly rustfmt-formatted (standalone `rustfmt` reflows some
-      older files): run `cargo fmt` once in its own commit.
-- [ ] Headless test scripts used for M11–M14 lived in a scratch directory; turn the
-      useful ones (globals check, grim/wf-recorder, dialog_test, `wayr msg`) into
-      `scripts/` so they can be rerun.
+- [x] `cargo fmt` over the whole tree (2026-12-05); CI checks it.
+- [x] `scripts/headless-test.sh` (2026-12-05): IPC, sandboxed globals, output power,
+      windows, focus cycling, screencopy. Still manual: wf-recorder, `grim -T`,
+      dialog_test.
 - [ ] When evaluating the flake from Nix expressions, use
       `builtins.getFlake "git+file://…"`, not a path: a path copies `target/` into the
       store (17 GB once).
+
+### 9.8 First public release (0.1.0)
+
+Done 2026-12-05: Apache-2.0 `LICENSE` and package metadata, security-context,
+output power, reduced motion, keyboard focus cycling, the default scene
+(`wayr-fetch-scenes`, `CREDITS.md`), `cargo fmt`, CI, README status section.
+
+Before tagging:
+- [ ] Hardware pass on DRM: the §9.7 list, plus screen off/wake, the default scene's
+      frame time on the real GPU, and `wayr-fetch-scenes` from the installed package.
+- [ ] Create the GitHub release `scenes-v1` with `haussmann.splat` (from
+      `~/splats/haussmann/scene.splat`) and `haussmann-license.txt`; check that
+      `wayr-fetch-scenes` downloads them (the repo must be public first: assets of a
+      private repo need authentication).
+- [ ] README screenshots or a short GIF (3D view with panels in the scene, the 2D
+      handoff).
+- [ ] Make the repository public, watch the first CI run, tag `v0.1.0`.
 
 Reference implementations to borrow from: smithay's `anvil`, **niri** (smithay-based;
 xwayland-satellite, screencopy, portals, IPC) and **cosmic-comp** (smithay-based,
