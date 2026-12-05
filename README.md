@@ -23,6 +23,23 @@ scene pass written with [glow](https://github.com/grovesNL/glow).
 Design notes are in [`docs/PLAN.md`](docs/PLAN.md), and the development workflow is in
 [`docs/DEV.md`](docs/DEV.md).
 
+## Status
+
+wAyR is **early software** (0.1). It is usable as a daily session, with lock screens,
+idle blanking, screenshots and screen sharing, X11 apps through xwayland-satellite, and
+input methods. Known limitations:
+
+- **One output.** Only the first connected monitor is used. Multiple monitors (one wide
+  view across them) and hotplug are planned.
+- **Tested mostly on NVIDIA.** Development has been on an NVIDIA GPU, and nested in sway.
+  Reports from AMD and Intel are welcome.
+- **Explicit sync** (`[drm] explicit_sync`) is experimental and off by default.
+- **Portal file choosers** open centered in front of you, not in front of the window that
+  asked for them (no `xdg-foreign` yet).
+- **Splat scenes** cost a lot of GPU time per frame (12–19 ms on the test machine). Use a
+  panorama or `scene = "none"` on weaker GPUs or on battery.
+- No HDR, VRR or tearing control, touchpad gestures, or tablet support yet.
+
 ---
 
 ## Dependencies

@@ -112,6 +112,18 @@ the script header). Useful when waypipe isn't available on the client.
 
 ## Headless tests (no display at all)
 
+`scripts/headless-test.sh` runs the smoke tests in one go (IPC, sandboxed globals,
+output power and wake on input, windows, Tab focus cycling, screencopy) and prints
+`ok` / `FAIL` per check:
+
+```sh
+nix develop -c nix shell nixpkgs#sway nixpkgs#grim nixpkgs#wlopm nixpkgs#foot \
+  -c scripts/headless-test.sh
+```
+
+It needs a GPU render node (wAyR renders with GLES even when the host is headless),
+so it isn't part of CI. The manual recipe below is for anything else.
+
 Headless **sway** is the most useful host: it supports virtual keyboards and pointers, so
 shortcuts and clicks can be scripted, and `grim` captures the right way up.
 
