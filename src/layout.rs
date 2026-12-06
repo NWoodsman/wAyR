@@ -51,6 +51,23 @@ pub struct Tween {
     start: Instant,
 }
 
+/// A panel growing or shrinking (meters) after its window changed size, e.g. resized to
+/// the screen before 2D: the new buffer is drawn into a rectangle that eases from the
+/// old size, instead of the panel snapping.
+#[derive(Debug, Clone, Copy)]
+pub struct SizeTween {
+    from: (f32, f32),
+    start: Instant,
+}
+
+impl WayrState {
+    /// Pixels per meter on every panel (the usable area's height spans `height_m`).
+    pub fn panel_ppm(&self) -> Option<f32> {
+        let output = self.usable_area()?;
+        Some(output.size.h.max(1) as f32 / self.config.file.panels.height_m.max(0.05))
+    }
+}
+
 impl WayrState {
     /// `Shift+Alt+wheel`: move a free panel along the line from the camera through it,
     /// `notches` steps outward (negative: inward), keeping its orientation. Free layout
@@ -134,6 +151,11 @@ impl WayrState {
         };
         let ppm = output.size.h.max(1) as f32 / self.config.file.panels.height_m.max(0.05);
         let spacing = self.spacing();
+        let shown_size: HashMap<Window, (f32, f32)> = self
+            .layout_cache
+            .iter()
+            .map(|(w, g)| (w.clone(), g.size_m))
+            .collect();
         // Where each panel is shown right now: the start of any new tween.
         let shown: HashMap<Window, Pose> = self
             .layout_cache
@@ -256,6 +278,7 @@ impl WayrState {
                 } else {
                     self.animate(&window, target, shown.get(&window), now)
                 };
+                let size_m = self.animate_size(&window, size_m, shown_size.get(&window), now);
                 out.push((
                     window,
                     PanelGeom {
@@ -319,7 +342,9 @@ impl WayrState {
         self.panel_factors.retain(|w, _| self.panels.contains(w));
         self.targets.retain(|w, _| alive.contains(w));
         self.tweens.retain(|w, _| alive.contains(w));
-        if !self.tweens.is_empty() {
+        self.size_targets.retain(|w, _| alive.contains(w));
+        self.size_tweens.retain(|w, _| alive.contains(w));
+        if !self.tweens.is_empty() || !self.size_tweens.is_empty() {
             self.scene_dirty = true;
         }
         self.layout_cache = out;
@@ -373,6 +398,37 @@ impl WayrState {
                 geo::tile_pose(anchor.position, anchor.yaw, &tile, spacing)
             })
             .collect()
+    }
+
+    /// The size (meters) to show this frame: the target, or a tween toward it.
+    fn animate_size(
+        &mut self,
+        window: &Window,
+        target: (f32, f32),
+        shown: Option<&(f32, f32)>,
+        now: Instant,
+    ) -> (f32, f32) {
+        let changed = self
+            .size_targets
+            .insert(window.clone(), target)
+            .is_some_and(|old| (old.0 - target.0).abs() + (old.1 - target.1).abs() > 1e-4);
+        if changed && let Some(&from) = shown {
+            self.size_tweens
+                .insert(window.clone(), SizeTween { from, start: now });
+        }
+        let Some(tween) = self.size_tweens.get(window) else {
+            return target;
+        };
+        let t = (now - tween.start).as_secs_f32() / TWEEN_SECS;
+        if self.config.file.camera.reduced_motion || t >= 1.0 {
+            self.size_tweens.remove(window);
+            return target;
+        }
+        let e = t * t * (3.0 - 2.0 * t);
+        (
+            tween.from.0 + (target.0 - tween.from.0) * e,
+            tween.from.1 + (target.1 - tween.from.1) * e,
+        )
     }
 
     /// The pose to show this frame: the target, or a tween toward it.
