@@ -133,7 +133,8 @@ pub struct CaptureState {
     /// wlr-screencopy clients that already got a `copy_with_damage` frame. A client's
     /// first one is served at once, as if everything changed (as wlroots does):
     /// recorders such as wf-recorder otherwise wait forever on a still screen.
-    pub damage_seen: std::collections::HashSet<smithay::reexports::wayland_server::backend::ClientId>,
+    pub damage_seen:
+        std::collections::HashSet<smithay::reexports::wayland_server::backend::ClientId>,
 }
 
 impl Default for CaptureState {
