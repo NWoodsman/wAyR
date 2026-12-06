@@ -337,6 +337,12 @@ impl WayrState {
                     yaw: (-d.x).atan2(-d.z),
                     pitch: d.y.clamp(-1.0, 1.0).asin(),
                 };
+                tracing::debug!(
+                    ?from,
+                    ?to,
+                    mid_flight = self.rostrums.flying(),
+                    "focus turn"
+                );
                 self.rostrums.fly_to(from, to);
                 self.held_keys.clear();
             }
@@ -443,6 +449,7 @@ impl WayrState {
         if self.rostrums.flying() {
             if local == Vec3::ZERO || self.pending_2d.is_some() {
                 if let Some(pose) = self.rostrums.step(self.flight_secs()) {
+                    tracing::trace!(?pose, "flight step");
                     self.camera.position = pose.position;
                     self.camera.yaw = pose.yaw;
                     self.camera.pitch = pose.pitch;

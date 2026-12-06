@@ -51,6 +51,7 @@ impl WayrState {
             return;
         };
         let from = Pose::of(&self.camera);
+        tracing::debug!(?from, ?to, mid_flight = self.rostrums.flying(), "2D fly-in");
         self.return_2d = Some(Return2d {
             pose: from,
             mode: self.input_mode,
@@ -110,7 +111,9 @@ impl WayrState {
         let (_, g) = geoms.iter().find(|(w, _)| w == window)?;
         let output = self.output_area()?;
         let origin = self.space.element_location(window)?;
-        let ppm = g.ppm();
+        // Aim at where the panel ends up, not where a size or reflow tween shows it now.
+        let ppm = self.panel_ppm()?;
+        let target_pose = self.targets.get(window).copied().unwrap_or(g.pose);
         // The screen center in window-local pixels (the window geometry's origin is drawn
         // at `origin`). The view axis must pass through that point of the panel.
         let geo = window.geometry();
@@ -127,8 +130,8 @@ impl WayrState {
             -(axis.1 - panel_center.1) / ppm,
             0.0,
         );
-        let rotation = g.pose.rotation;
-        let center = g.pose.position + rotation * offset;
+        let rotation = target_pose.rotation;
+        let center = target_pose.position + rotation * offset;
         // The whole output's height spans the vertical field of view at 1:1 pixels.
         let half_height = output.size.h as f32 / ppm / 2.0;
         let distance = half_height / (self.camera.fov_y / 2.0).tan();
