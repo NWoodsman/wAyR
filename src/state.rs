@@ -81,9 +81,6 @@ pub struct WayrState {
     pub placements: HashMap<Window, crate::layout::Placement>,
     pub targets: HashMap<Window, scene::Pose>,
     pub tweens: HashMap<Window, crate::layout::Tween>,
-    /// Panel sizes (meters): the latest target, and running size tweens.
-    pub size_targets: HashMap<Window, (f32, f32)>,
-    pub size_tweens: HashMap<Window, crate::layout::SizeTween>,
     /// Panel poses for this frame (see `update_layout`).
     pub layout_cache: Vec<(Window, PanelGeom)>,
     /// Desktop2D: the window shown, the one being flown to, and what to restore after.
@@ -298,8 +295,6 @@ impl WayrState {
             placements: HashMap::new(),
             targets: HashMap::new(),
             tweens: HashMap::new(),
-            size_targets: HashMap::new(),
-            size_tweens: HashMap::new(),
             layout_cache: Vec::new(),
             desktop_window: None,
             fullscreen: None,
