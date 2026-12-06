@@ -13,8 +13,18 @@ use glam::{Mat3, Quat, Vec3};
 
 use super::SplatCloud;
 
-pub fn load(path: &Path) -> Result<SplatCloud> {
+/// Load a scene file: the splats, and the file's SHA-256 (hex), which keys the scene's
+/// own config file (`scene_store`).
+pub fn load(path: &Path) -> Result<(SplatCloud, String)> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let hash = {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(&bytes);
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -30,7 +40,7 @@ pub fn load(path: &Path) -> Result<SplatCloud> {
     if cloud.is_empty() {
         bail!("{} holds no splats", path.display());
     }
-    Ok(cloud)
+    Ok((cloud, hash))
 }
 
 /// One splat as stored in files, already decoded to linear values.

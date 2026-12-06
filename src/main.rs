@@ -13,6 +13,7 @@ mod protocols;
 mod render;
 mod rostrum;
 mod scene;
+mod scene_store;
 mod session;
 mod splat;
 mod state;
@@ -134,6 +135,9 @@ fn main() -> Result<()> {
     if let Some(path) = config_path {
         state.watch_config(&event_loop.handle(), path);
     }
+    // The scene file (rostrums, saved panels, placement) before any window opens.
+    state.init_scene();
+    state.watch_scenes(&event_loop.handle());
     state.start_ipc(&event_loop.handle());
     state.start_splats(&event_loop.handle());
     watch_signals(&event_loop.handle())?;
@@ -164,6 +168,7 @@ fn main() -> Result<()> {
         }
     })?;
 
+    state.save_scene(true);
     xwayland::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
     if cli.session {
         state.stop_session();

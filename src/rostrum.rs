@@ -2,8 +2,10 @@
 //! in slot N, `Ctrl+N` flies there. Slot 1 starts at home; keys 1–9 are slots 1–9 and key 0
 //! is slot 10. New windows join the current rostrum and are laid out around its view ray.
 //!
-//! Bound poses persist in `$XDG_STATE_HOME/wayr/rostrums` (one `slot x y z yaw pitch layout`
-//! line each). The compositor owns this file; the user config (M7) only seeds it.
+//! Bound poses belong to the scene: they persist in the scene's file (`scene_store`), as
+//! `[[rostrum]]` tables. The user config (M7) only seeds them. Before scene files, they
+//! were in `$XDG_STATE_HOME/wayr/rostrums` (`slot x y z yaw pitch layout` lines), which
+//! is migrated once (`read_legacy`).
 
 use std::{path::PathBuf, time::Instant};
 
@@ -45,7 +47,21 @@ pub struct Rostrums {
     /// The rostrum new windows join: the last one bound or flown to.
     pub current: usize,
     flight: Option<Flight>,
-    path: Option<PathBuf>,
+    /// Bound poses or layouts changed since the scene file was last written.
+    pub dirty: bool,
+}
+
+/// A bound rostrum, as stored in a scene file.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RostrumEntry {
+    /// 1–10.
+    pub number: usize,
+    pub position: [f32; 3],
+    /// Radians.
+    pub yaw: f32,
+    pub pitch: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
 }
 
 struct Flight {
@@ -55,8 +71,9 @@ struct Flight {
 }
 
 impl Rostrums {
-    /// The state file's rostrums; call `apply_config` for config seeds and defaults.
-    pub fn load() -> Self {
+    /// No bound rostrums yet (the scene's come with `set_entries`); call `apply_config`
+    /// for config seeds and defaults.
+    pub fn new() -> Self {
         let mut r = Self {
             slots: [None; SLOTS],
             layouts: [None; SLOTS],
@@ -64,22 +81,78 @@ impl Rostrums {
             default_layout: LayoutKind::default(),
             current: 0,
             flight: None,
-            path: state_path(),
+            dirty: false,
         };
-        if let Some(text) = r
-            .path
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-        {
-            for (slot, pose, layout) in text.lines().filter_map(parse_line) {
-                r.slots[slot] = Some(pose);
-                r.layouts[slot] = layout;
-                r.from_state[slot] = true;
-            }
-            tracing::info!(path = ?r.path, "loaded rostrums");
-        }
         r.apply_config(&[], LayoutKind::default());
         r
+    }
+
+    /// The rostrums bound at runtime, for the scene file.
+    pub fn entries(&self) -> Vec<RostrumEntry> {
+        (0..SLOTS)
+            .filter(|&i| self.from_state[i])
+            .filter_map(|i| {
+                let p = self.slots[i]?;
+                Some(RostrumEntry {
+                    number: slot_name(i),
+                    position: p.position.to_array(),
+                    yaw: p.yaw,
+                    pitch: p.pitch,
+                    layout: self.layouts[i].map(|l| l.name().to_string()),
+                })
+            })
+            .collect()
+    }
+
+    /// Replace the bound rostrums with a scene's (then the config seeds fill the rest).
+    pub fn set_entries(
+        &mut self,
+        entries: &[RostrumEntry],
+        seeds: &[(usize, Pose, Option<LayoutKind>)],
+        default: LayoutKind,
+    ) {
+        self.from_state = [false; SLOTS];
+        self.slots = [None; SLOTS];
+        self.layouts = [None; SLOTS];
+        for e in entries {
+            let Some(slot) = e.number.checked_sub(1).filter(|s| *s < SLOTS) else {
+                continue;
+            };
+            let ok = e
+                .position
+                .iter()
+                .chain([&e.yaw, &e.pitch])
+                .all(|v| v.is_finite());
+            if !ok {
+                continue;
+            }
+            self.slots[slot] = Some(Pose {
+                position: Vec3::from_array(e.position),
+                yaw: e.yaw,
+                pitch: e.pitch,
+            });
+            self.layouts[slot] = e.layout.as_deref().and_then(LayoutKind::from_name);
+            self.from_state[slot] = true;
+        }
+        self.apply_config(seeds, default);
+        self.current = 0;
+    }
+
+    /// The pre-scene-file rostrums (`$XDG_STATE_HOME/wayr/rostrums`), for migration.
+    pub fn read_legacy() -> Vec<RostrumEntry> {
+        let Some(text) = legacy_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+            return Vec::new();
+        };
+        text.lines()
+            .filter_map(parse_line)
+            .map(|(slot, p, layout)| RostrumEntry {
+                number: slot_name(slot),
+                position: p.position.to_array(),
+                yaw: p.yaw,
+                pitch: p.pitch,
+                layout: layout.map(|l| l.name().to_string()),
+            })
+            .collect()
     }
 
     /// Config seeds fill the slots not bound at runtime; rostrum 1 defaults to home.
@@ -214,24 +287,9 @@ impl Rostrums {
         self.flight = None;
     }
 
-    fn save(&self) {
-        let Some(path) = &self.path else {
-            return;
-        };
-        let text: String = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| self.from_state[*i])
-            .filter_map(|(i, p)| p.map(|p| format_line(i, &p, self.layouts[i])))
-            .collect();
-        let res = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(path, text));
-        if let Err(err) = res {
-            tracing::warn!(?err, ?path, "failed to save rostrums");
-        }
+    /// Bound poses changed: the scene file gets them on the next save.
+    fn save(&mut self) {
+        self.dirty = true;
     }
 }
 
@@ -245,13 +303,15 @@ pub fn slot_name(slot: usize) -> usize {
     slot + 1
 }
 
-fn state_path() -> Option<PathBuf> {
+/// `$XDG_STATE_HOME/wayr/rostrums`: where rostrums were kept before scene files.
+pub fn legacy_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
     Some(base.join("wayr/rostrums"))
 }
 
+#[cfg(test)]
 fn format_line(slot: usize, p: &Pose, layout: Option<LayoutKind>) -> String {
     let layout = layout.map(|l| format!(" {}", l.name())).unwrap_or_default();
     format!(
@@ -334,7 +394,7 @@ mod tests {
             default_layout: LayoutKind::default(),
             current: 0,
             flight: None,
-            path: None,
+            dirty: false,
         };
         let at = |x: f32| Pose {
             position: Vec3::new(x, 1.6, 0.0),
@@ -370,7 +430,7 @@ mod tests {
             default_layout: LayoutKind::default(),
             current: 0,
             flight: None,
-            path: None,
+            dirty: false,
         };
         let pi = std::f32::consts::PI;
         r.slots[1] = Some(Pose {

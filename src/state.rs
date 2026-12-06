@@ -73,6 +73,9 @@ pub struct WayrState {
     pub ipc_socket: Option<std::path::PathBuf>,
     /// Keeps the config file watcher alive.
     pub config_watcher: Option<notify::RecommendedWatcher>,
+    /// The shown scene's file (`scene_store`) and its directory's watcher.
+    pub scene: crate::scene_store::SceneStore,
+    pub scenes_watcher: Option<notify::RecommendedWatcher>,
     /// Windows whose `[[rule]]`s were checked (once, when they first show).
     pub ruled: HashSet<Window>,
     /// Which rostrum (slot index) each window belongs to; set when it maps.
@@ -281,7 +284,7 @@ impl WayrState {
             view: ViewMode::Space3D,
             panels: Vec::new(),
             rostrums: {
-                let mut r = Rostrums::load();
+                let mut r = Rostrums::new();
                 r.apply_config(&config.seeds, config.default_layout);
                 r
             },
@@ -293,6 +296,8 @@ impl WayrState {
             config_path: None,
             ipc_socket: None,
             config_watcher: None,
+            scene: Default::default(),
+            scenes_watcher: None,
             ruled: HashSet::new(),
             window_rostrum: HashMap::new(),
             placements: HashMap::new(),
@@ -312,7 +317,7 @@ impl WayrState {
             panel_factors: HashMap::new(),
             fill_2d: None,
             pending_fill: None,
-            panel_store: crate::panel_store::PanelStore::load(),
+            panel_store: crate::panel_store::PanelStore::default(),
             panel_entries: HashMap::new(),
             replace: HashSet::new(),
             wheel_accum: 0.0,

@@ -214,7 +214,7 @@ impl SceneInputs {
                 popups.push((popup, is_clear));
             }
         }
-        let splat_config = state.config.splat();
+        let splat_config = &state.scene.placement;
         let splat = state
             .splats
             .frame(state.camera.position, splat_config.model());

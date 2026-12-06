@@ -2,9 +2,11 @@
 //! the title it opened with) so a reopened app, in this run or after a restart, goes
 //! back where it was. `Ctrl+Shift+R` (reset workspace) forgets them all.
 //!
-//! Stored in `$XDG_STATE_HOME/wayr/panels`, one tab-separated line per window:
+//! Saved panels belong to the scene (positions only make sense in it): they persist in
+//! the scene's file (`scene_store`) as `[[panel]]` tables. Before scene files they were
+//! in `$XDG_STATE_HOME/wayr/panels`, one tab-separated line per window:
 //! `app_id  title  rostrum  width_factor height_factor  placement`, where placement is
-//! `free x y z qx qy qz qw`, `tile yaw pitch` or `-` (placed by its layout).
+//! `free x y z qx qy qz qw`, `tile yaw pitch` or `-`; that file is migrated once.
 
 // Window hashes by pointer identity, so its interior mutability is harmless as a key.
 #![allow(clippy::mutable_key_type)]
@@ -65,40 +67,115 @@ struct Entry {
     used: u64,
 }
 
+#[derive(Default)]
 pub struct PanelStore {
     entries: Vec<Entry>,
     next_id: u64,
     clock: u64,
     dirty: bool,
     last_write: Option<Instant>,
-    path: Option<PathBuf>,
+}
+
+/// A saved panel, as stored in a scene file.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PanelEntry {
+    pub app_id: String,
+    pub title: String,
+    /// 1–10.
+    pub rostrum: usize,
+    /// Size factor of the usable area (width, height).
+    pub size: [f32; 2],
+    /// Free placement: center x y z, rotation quaternion x y z w.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free: Option<[f32; 7]>,
+    /// Tile placement: yaw, pitch (radians).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile: Option<[f32; 2]>,
+}
+
+impl PanelEntry {
+    fn new(app_id: &str, title: &str, r: &Record) -> Self {
+        let (free, tile) = match r.placement {
+            Some(Placement::Free(p)) => {
+                let (v, q) = (p.position, p.rotation);
+                (Some([v.x, v.y, v.z, q.x, q.y, q.z, q.w]), None)
+            }
+            Some(Placement::Tile(t)) => (None, Some([t.yaw, t.pitch])),
+            None => (None, None),
+        };
+        Self {
+            app_id: app_id.to_string(),
+            title: title.to_string(),
+            rostrum: rostrum::slot_name(r.rostrum),
+            size: [r.factor.0, r.factor.1],
+            free,
+            tile,
+        }
+    }
+
+    /// The record, or None if the entry is malformed.
+    fn record(&self) -> Option<Record> {
+        let slot = self.rostrum.checked_sub(1).filter(|s| *s < SLOTS)?;
+        let ok = |f: f32| f.is_finite() && f > 0.0;
+        if self.app_id.is_empty() || !ok(self.size[0]) || !ok(self.size[1]) {
+            return None;
+        }
+        let placement = match (self.free, self.tile) {
+            (Some([x, y, z, qx, qy, qz, qw]), _) => {
+                let q = Quat::from_xyzw(qx, qy, qz, qw);
+                let position = Vec3::new(x, y, z);
+                if !q.is_finite() || q.length() < 1e-3 || !position.is_finite() {
+                    return None;
+                }
+                Some(Placement::Free(Pose {
+                    position,
+                    rotation: q.normalize(),
+                }))
+            }
+            (None, Some([yaw, pitch])) => Some(Placement::Tile(Tile {
+                yaw,
+                pitch,
+                size_m: (0.0, 0.0), // set from the window when laid out
+            })),
+            (None, None) => None,
+        };
+        Some(Record {
+            rostrum: slot,
+            factor: (self.size[0], self.size[1]),
+            placement,
+        })
+    }
 }
 
 impl PanelStore {
-    pub fn load() -> Self {
-        Self::load_from(state_path())
-    }
-
-    fn load_from(path: Option<PathBuf>) -> Self {
-        let mut s = Self {
-            entries: Vec::new(),
-            next_id: 0,
-            clock: 0,
-            dirty: false,
-            last_write: None,
-            path,
-        };
-        if let Some(text) = s
-            .path
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-        {
-            for (app_id, title, record) in text.lines().filter_map(parse_line) {
-                s.push(app_id, title, record);
+    /// A store holding a scene file's panels.
+    pub fn from_entries(entries: &[PanelEntry]) -> Self {
+        let mut s = Self::default();
+        for e in entries {
+            if let Some(record) = e.record() {
+                s.push(e.app_id.clone(), e.title.clone(), record);
             }
-            tracing::info!(path = ?s.path, panels = s.entries.len(), "loaded saved panels");
         }
         s
+    }
+
+    /// The saved panels, for the scene file.
+    pub fn entries(&self) -> Vec<PanelEntry> {
+        self.entries
+            .iter()
+            .map(|e| PanelEntry::new(&e.app_id, &e.title, &e.record))
+            .collect()
+    }
+
+    /// The pre-scene-file panels (`$XDG_STATE_HOME/wayr/panels`), for migration.
+    pub fn read_legacy() -> Vec<PanelEntry> {
+        let Some(text) = legacy_path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+            return Vec::new();
+        };
+        text.lines()
+            .filter_map(parse_line)
+            .map(|(app_id, title, record)| PanelEntry::new(&app_id, &title, &record))
+            .collect()
     }
 
     fn push(&mut self, app_id: String, title: String, record: Record) -> u64 {
@@ -181,39 +258,20 @@ impl PanelStore {
         }
     }
 
-    /// Write if anything changed (rate-limited unless `now`).
-    pub fn save(&mut self, force: bool) {
+    /// Whether the panels changed and are due to be written (at most once per
+    /// `WRITE_INTERVAL` unless `force`); a true answer counts as written.
+    pub fn due(&mut self, force: bool) -> bool {
         if !self.dirty
             || (!force
                 && self
                     .last_write
                     .is_some_and(|t| t.elapsed() < WRITE_INTERVAL))
         {
-            return;
+            return false;
         }
         self.dirty = false;
         self.last_write = Some(Instant::now());
-        let Some(path) = &self.path else {
-            return;
-        };
-        let text: String = self
-            .entries
-            .iter()
-            .map(|e| format_line(&e.app_id, &e.title, &e.record))
-            .collect();
-        let res = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(path, text));
-        if let Err(err) = res {
-            tracing::warn!(?err, ?path, "failed to save panels");
-        }
-    }
-}
-
-impl Drop for PanelStore {
-    fn drop(&mut self) {
-        self.save(true);
+        true
     }
 }
 
@@ -277,7 +335,7 @@ impl WayrState {
         for (id, record) in records {
             self.panel_store.update(id, record);
         }
-        self.panel_store.save(false);
+        self.save_scene(false);
     }
 
     /// `Ctrl+Shift+R`: rostrum 1 keeps its pose, the others are unbound (config seeds
@@ -310,7 +368,8 @@ impl WayrState {
     }
 }
 
-fn state_path() -> Option<PathBuf> {
+/// `$XDG_STATE_HOME/wayr/panels`: where panels were kept before scene files.
+pub fn legacy_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
@@ -322,6 +381,7 @@ fn clean(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
 }
 
+#[cfg(test)]
 fn format_line(app_id: &str, title: &str, r: &Record) -> String {
     let placement = match r.placement {
         Some(Placement::Free(p)) => {
@@ -447,7 +507,7 @@ mod tests {
 
     #[test]
     fn claim_prefers_title_and_skips_held() {
-        let mut s = PanelStore::load_from(None);
+        let mut s = PanelStore::default();
         let none = HashSet::new();
         let a = s.add("foot", "one", free(1.0), &none);
         let b = s.add("foot", "two", free(2.0), &none);
@@ -465,7 +525,7 @@ mod tests {
 
     #[test]
     fn trim_keeps_live_and_recent() {
-        let mut s = PanelStore::load_from(None);
+        let mut s = PanelStore::default();
         let none = HashSet::new();
         let first = s.add("app", "0", free(0.0), &none);
         let second = s.add("app", "1", free(0.0), &none);

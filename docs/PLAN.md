@@ -223,10 +223,15 @@ which waypipe forwards.
 
 ### 2.6 Config
 TOML at `$XDG_CONFIG_HOME/wayr/config.toml`, hot-reloaded with `notify`. User-written,
-**never rewritten by the compositor**. Rostrums can be seeded in config. Runtime rebinds are
-stored separately in `$XDG_STATE_HOME/wayr/state.toml`, and state overrides config.
+**never rewritten by the compositor**. Rostrums can be seeded in config. Since 2026-12-05,
+everything tied to a splat scene lives in its own file, `scenes/<sha256 prefix>.toml`
+next to the config (`src/scene_store.rs`): `[placement]` (user-edited, hot-reloaded),
+runtime rostrum binds (`[[rostrum]]`, override config seeds) and saved panels
+(`[[panel]]`). Saved positions only make sense in the scene they were made in: global
+state put alley-era windows outside the Parisian room's walls. `no-scene.toml` holds
+the state without a splat scene.
 
-**Saved panels** (`$XDG_STATE_HOME/wayr/panels`): each window's rostrum, size factor and
+**Saved panels** (the scene file's `[[panel]]`): each window's rostrum, size factor and
 placement (free pose or tile), keyed by app id and the title it opened with. A window
 that opens claims the first unclaimed entry for its app id (same title preferred) and
 goes back where it was; a `[[rule]]` rostrum still wins. Written at most once a second

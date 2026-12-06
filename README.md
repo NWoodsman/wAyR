@@ -234,7 +234,20 @@ Copy [`docs/config.example.toml`](docs/config.example.toml) to
 document each one. The file is reloaded as soon as you save it. If it has an error, the
 error is logged and the previous configuration stays in effect.
 
-The compositor's own state is kept in `$XDG_STATE_HOME/wayr/` (`rostrums`, `panels`).
+`config.toml` is app configuration only, and wAyR never writes it. Everything tied to a
+scene lives in that scene's own file, `~/.config/wayr/scenes/<hash>.toml`, where
+`<hash>` is the first 16 hex digits of the scene file's SHA-256:
+
+- `[placement]`: where the scene sits in the world (up, origin, position, yaw, scale).
+  Edit it there; changes apply live.
+- `[[rostrum]]` and `[[panel]]`: rostrums bound at runtime and saved window positions,
+  written by wAyR. Each scene keeps its own layout, so switching scenes doesn't put
+  your windows where they were in another scene.
+
+A scene shown for the first time gets a new file, with its placement seeded from
+`[environment.splat]` or the downloaded scene. Without a splat scene, the state goes in
+`no-scene.toml`. Rostrums and panels from older versions (`~/.local/state/wayr/`) move
+into the first scene file automatically.
 
 ### Default keys
 

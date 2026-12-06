@@ -146,8 +146,9 @@ grim shot.png
   made-up positions) or `wlrctl` (a new pointer per command never reaches wAyR).
 - `WLR_RENDERER=pixman` makes wAyR present via wl_shm; `WLR_RENDERER=gles2
   WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128` exercises the dmabuf path instead.
-- Seed a rostrum layout with a state file: `echo "1 0 1.6 0 0 0 row" >
-  $XDG_STATE_HOME/wayr/rostrums`.
+- Seed a rostrum layout with a scene file (here without a splat scene):
+  `printf '[[rostrum]]\nnumber = 1\nposition = [0.0, 1.6, 0.0]\nyaw = 0.0\npitch = 0.0\nlayout = "row"\n' >
+  $XDG_CONFIG_HOME/wayr/scenes/no-scene.toml`.
 
 Weston also works as a host for rendering checks, but has no virtual input:
 

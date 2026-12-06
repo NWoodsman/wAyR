@@ -16,11 +16,13 @@ done
 cargo build -q --bin wayr --examples || exit 2
 
 OUT=${WAYR_TEST_DIR:-$(mktemp -d -t wayr-test.XXXXXX)}
-mkdir -p "$OUT/state/wayr" "$OUT/config/wayr" "$OUT/data"
+mkdir -p "$OUT/state/wayr" "$OUT/config/wayr/scenes" "$OUT/data"
 echo "logs: $OUT"
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 export XDG_STATE_HOME=$OUT/state XDG_CONFIG_HOME=$OUT/config XDG_DATA_HOME=$OUT/data
-echo "1 0 1.6 0 0 0 row" >"$OUT/state/wayr/rostrums"   # rostrum 1: row layout
+# Rostrum 1 with the row layout (no splat scene: no-scene.toml).
+printf '[[rostrum]]\nnumber = 1\nposition = [0.0, 1.6, 0.0]\nyaw = 0.0\npitch = 0.0\nlayout = "row"\n' \
+  >"$OUT/config/wayr/scenes/no-scene.toml"
 printf '[camera]\nreduced_motion = true\n[environment]\nscene = "none"\n' \
   >"$OUT/config/wayr/config.toml"
 

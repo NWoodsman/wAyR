@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use smithay::input::keyboard::{Keysym, ModifiersState, xkb};
 
 use crate::scene::layout::LayoutKind;
@@ -195,11 +195,12 @@ impl Default for CameraConfig {
 pub struct EnvironmentConfig {
     /// Equirectangular image; `~` is expanded. Read at startup (WAYR_PANORAMA overrides).
     pub panorama: Option<String>,
-    /// A downloaded scene (`wayr-fetch-scenes`), used when there is no
-    /// `[environment.splat]`: `$XDG_DATA_HOME/wayr/scenes/<name>/scene.toml` holds its
-    /// placement. "none" turns it off.
+    /// A downloaded scene (`wayr-fetch-scenes`, in `$XDG_DATA_HOME/wayr/scenes/<name>/`),
+    /// shown when `[environment.splat]` has no `path`. "none" turns it off.
     pub scene: String,
-    /// Gaussian splat scene drawn instead of the panorama (WAYR_SPLAT overrides the path).
+    /// Your own Gaussian splat scene, drawn instead of the panorama (WAYR_SPLAT overrides
+    /// the path). Its placement lives in the scene's file (`scenes/<hash>.toml` next to
+    /// this config); placement keys here only seed that file the first time.
     pub splat: Option<SplatConfig>,
 }
 
@@ -224,9 +225,10 @@ pub fn scenes_dir() -> Option<PathBuf> {
     Some(base.join("wayr/scenes"))
 }
 
-/// The placement of a downloaded scene: `<scenes_dir>/<name>/scene.toml`, which has the
-/// keys of `[environment.splat]`; a relative `path` is relative to the scene's directory.
-fn scene_placement(name: &str) -> Option<SplatConfig> {
+/// The placement shipped with a downloaded scene: `<scenes_dir>/<name>/scene.toml`, which
+/// has the keys of `[environment.splat]`; a relative `path` is relative to the scene's
+/// directory (default `scene.splat`), and is returned absolute.
+fn shipped_scene(name: &str) -> Option<SplatConfig> {
     if name.is_empty() || name == "none" {
         return None;
     }
@@ -262,10 +264,12 @@ fn scene_placement(name: &str) -> Option<SplatConfig> {
 /// orientation: `up` levels the scene, `origin` picks the scene point that lands on
 /// `position`, then `yaw` turns it and `scale` converts its units to meters.
 /// Everything but `path` applies live; a new `path` loads in the background.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SplatConfig {
-    /// `.ply` (3DGS training output) or `.splat`; `~` is expanded.
+    /// `.ply` (3DGS training output) or `.splat`; `~` is expanded. Only in the config;
+    /// a scene file's `[placement]` has no path.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// World position (meters) of `origin`.
     pub position: [f32; 3],
@@ -503,10 +507,7 @@ impl Config {
         Self::resolve(file)
     }
 
-    fn resolve(mut file: ConfigFile) -> Result<Self, String> {
-        if file.environment.splat.is_none() {
-            file.environment.splat = scene_placement(&file.environment.scene);
-        }
+    fn resolve(file: ConfigFile) -> Result<Self, String> {
         let layout = |name: &str| {
             LayoutKind::from_name(name)
                 .ok_or_else(|| format!("unknown layout {name:?} (free, tile, row)"))
@@ -604,20 +605,38 @@ impl Config {
         expand_tilde(self.file.environment.panorama.as_deref()?)
     }
 
-    /// `WAYR_SPLAT`, else `[environment.splat] path`.
+    /// The splat scene to show: `WAYR_SPLAT`, else `[environment.splat] path`, else the
+    /// downloaded scene named by `[environment] scene` (if it is there).
     pub fn splat_path(&self) -> Option<PathBuf> {
         if let Some(p) = std::env::var_os("WAYR_SPLAT") {
             return Some(PathBuf::from(p));
         }
-        expand_tilde(self.splat().path.as_deref()?)
+        if let Some(path) = self
+            .file
+            .environment
+            .splat
+            .as_ref()
+            .and_then(|s| s.path.as_deref())
+        {
+            return expand_tilde(path);
+        }
+        shipped_scene(&self.file.environment.scene)
+            .and_then(|s| s.path)
+            .map(PathBuf::from)
     }
 
-    /// `[environment.splat]`, or its defaults when absent.
-    pub fn splat(&self) -> std::borrow::Cow<'_, SplatConfig> {
-        match &self.file.environment.splat {
-            Some(s) => std::borrow::Cow::Borrowed(s),
-            None => std::borrow::Cow::Owned(SplatConfig::default()),
-        }
+    /// The placement a scene file starts with, the first time a scene is shown: the
+    /// placement keys of `[environment.splat]` if it sets a path, else the placement
+    /// shipped with the downloaded scene, else the defaults. Path not included.
+    pub fn seed_placement(&self) -> SplatConfig {
+        let splat = &self.file.environment.splat;
+        let seed = match splat.as_ref().filter(|s| s.path.is_some()) {
+            Some(s) => s.clone(),
+            None => shipped_scene(&self.file.environment.scene)
+                .or_else(|| splat.clone())
+                .unwrap_or_default(),
+        };
+        SplatConfig { path: None, ..seed }
     }
 }
 
@@ -978,6 +997,9 @@ impl crate::state::WayrState {
             self.backend.apply_input_config(&self.config.file.input);
         }
         let splat_path = self.config.splat_path();
+        if splat_path.is_none() {
+            self.scene_cleared();
+        }
         self.splats.set_path(splat_path);
         if rescale {
             self.apply_output_scale();

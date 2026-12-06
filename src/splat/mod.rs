@@ -113,7 +113,8 @@ pub enum SplatEvent {
     Loaded {
         generation: u64,
         path: PathBuf,
-        result: Result<Arc<SplatCloud>, String>,
+        /// The cloud and the file's SHA-256.
+        result: Result<(Arc<SplatCloud>, String), String>,
     },
     Sorted(Arc<SplatOrder>),
 }
@@ -152,7 +153,9 @@ impl WayrState {
         let (tx, rx) = channel::<SplatEvent>();
         let res = handle.insert_source(rx, |event, _, state| {
             if let Event::Msg(ev) = event {
-                state.splats.handle(ev);
+                if let Some((path, hash)) = state.splats.handle(ev) {
+                    state.scene_loaded(&path, &hash);
+                }
                 state.scene_dirty = true;
             }
         });
@@ -191,9 +194,9 @@ impl SplatEnv {
             .spawn(move || {
                 let started = std::time::Instant::now();
                 let result = load::load(&path)
-                    .map(Arc::new)
+                    .map(|(cloud, hash)| (Arc::new(cloud), hash))
                     .map_err(|e| format!("{e:#}"));
-                if let Ok(cloud) = &result {
+                if let Ok((cloud, _)) = &result {
                     tracing::info!(
                         ?path,
                         splats = cloud.len(),
@@ -212,7 +215,8 @@ impl SplatEnv {
         }
     }
 
-    fn handle(&mut self, event: SplatEvent) {
+    /// Apply a loader or sorter event; a newly shown scene returns its path and hash.
+    fn handle(&mut self, event: SplatEvent) -> Option<(PathBuf, String)> {
         match event {
             SplatEvent::Loaded {
                 generation,
@@ -220,12 +224,13 @@ impl SplatEnv {
                 result,
             } => {
                 if generation != self.generation {
-                    return; // superseded
+                    return None; // superseded
                 }
                 match result {
-                    Ok(cloud) => {
+                    Ok((cloud, hash)) => {
                         self.cloud = Some(cloud);
                         self.last_request.set(None);
+                        return Some((path, hash));
                     }
                     Err(err) => tracing::error!(?path, "splats: {err}"),
                 }
@@ -241,6 +246,7 @@ impl SplatEnv {
                 }
             }
         }
+        None
     }
 
     /// The draw for a camera at `camera` (world), requesting a re-sort if it moved.

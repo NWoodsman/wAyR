@@ -21,11 +21,16 @@ scene = "haussmann"
 # panorama = "~/Pictures/pano.jpg"
 
 # Your own Gaussian splat scene, drawn instead of the panorama and the downloaded scene
-# (WAYR_SPLAT overrides `path`). `.ply` (3DGS training output) or `.splat`. Captures
-# come in arbitrary units and orientation: `up` levels the scene, `origin` (scene units)
-# lands on `position` (meters), then `yaw` turns it and `scale` converts to meters. All
-# but `path` apply live; a new `path` loads in the background. Example: the Mip-NeRF
-# 360 bonsai.
+# (WAYR_SPLAT overrides `path`). `.ply` (3DGS training output) or `.splat`; a new
+# `path` loads in the background. Captures come in arbitrary units and orientation:
+# `up` levels the scene, `origin` (scene units) lands on `position` (meters), then
+# `yaw` turns it and `scale` converts to meters.
+#
+# Each scene has its own file, ~/.config/wayr/scenes/<hash>.toml (the first 16 hex
+# digits of the scene file's SHA-256), holding its [placement] (edit it there; changes
+# apply live) and the rostrums and panel positions saved in that scene. The placement
+# keys below only seed that file the first time the scene is shown. Example: the
+# Mip-NeRF 360 bonsai.
 # [environment.splat]
 # path = "~/splats/bonsai-7k.ply"
 # up = [0.075, -0.765, -0.639]   # default [0, -1, 0] (COLMAP)
@@ -91,7 +96,8 @@ repeat_delay = 200            # ms before repeating
 # launcher = "rofi -show drun"  # default: $WAYR_LAUNCHER, else rofi
 
 # Rostrums to start with. A rostrum you bind at runtime (Ctrl+Shift+N) overrides these;
-# runtime binds live in ~/.local/state/wayr/rostrums. Rostrum 1 defaults to home.
+# runtime binds are saved per scene, in ~/.config/wayr/scenes/<hash>.toml (no-scene.toml
+# without a splat scene). Rostrum 1 defaults to home.
 # yaw: degrees, 0 looks down -Z (the red marker), positive turns left; pitch: up.
 #
 # [[rostrum]]
