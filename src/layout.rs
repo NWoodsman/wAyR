@@ -58,6 +58,10 @@ pub struct Tween {
 pub struct SizeTween {
     from: (f32, f32),
     start: Instant,
+    /// Duration: a reflow's, or the camera flight's when it happens during one (the 2D
+    /// fly-in and back), so the panel's size and the camera move in step and the panel
+    /// only grows (or shrinks) on screen instead of first going the other way.
+    secs: f32,
 }
 
 impl WayrState {
@@ -413,13 +417,25 @@ impl WayrState {
             .insert(window.clone(), target)
             .is_some_and(|old| (old.0 - target.0).abs() + (old.1 - target.1).abs() > 1e-4);
         if changed && let Some(&from) = shown {
-            self.size_tweens
-                .insert(window.clone(), SizeTween { from, start: now });
+            let with_flight = self.rostrums.flying() || self.fill_2d.as_ref() == Some(window);
+            let secs = if with_flight {
+                self.flight_secs()
+            } else {
+                TWEEN_SECS
+            };
+            self.size_tweens.insert(
+                window.clone(),
+                SizeTween {
+                    from,
+                    start: now,
+                    secs,
+                },
+            );
         }
         let Some(tween) = self.size_tweens.get(window) else {
             return target;
         };
-        let t = (now - tween.start).as_secs_f32() / TWEEN_SECS;
+        let t = (now - tween.start).as_secs_f32() / tween.secs.max(1e-3);
         if self.config.file.camera.reduced_motion || t >= 1.0 {
             self.size_tweens.remove(window);
             return target;
