@@ -1,7 +1,7 @@
 //! Applies each rostrum's layout to its windows every tick (see `scene::layout` for the
-//! geometry). Free and tile windows keep a stored placement; row windows are recomputed.
-//! A window keeps its free pose and its tile while another layout shows it, so switching
-//! its rostrum back flies it to where it was.
+//! geometry). Each window keeps a placement per layout: a free pose, a tile, and a rank
+//! in the row (the row itself is recomputed from the ranks). The others are kept while
+//! one layout shows it, so switching its rostrum back flies it to where it was.
 //! Any change of a window's target pose (new window, close, layout switch, rebind) tweens
 //! the panel from where it is shown now.
 
@@ -28,14 +28,16 @@ const PUSH_FACTOR: f32 = 1.1;
 const PUSH_MIN_M: f32 = 0.3;
 const PUSH_MAX_M: f32 = 50.0;
 
-/// Where a window lives in the free and tile layouts. Each layout sets only its own
-/// field, so the other survives a layout switch and is used again on the way back.
+/// Where a window lives in each layout. Each layout sets only its own field, so the
+/// others survive a layout switch and are used again on the way back.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Placement {
     /// Free: world pose, fixed in space.
     pub free: Option<Pose>,
     /// Tile: on the rostrum sphere, relative to the rostrum (moves when it is rebound).
     pub tile: Option<Tile>,
+    /// Row: rank in the rostrum's row (lowest first); ties keep the opening order.
+    pub row: Option<u32>,
 }
 
 /// A free panel being carried with `Ctrl+left drag` (Navigate).
@@ -228,7 +230,7 @@ impl WayrState {
                 .collect();
 
             let targets: Vec<Pose> = match kind {
-                LayoutKind::Row => geo::row_layout(&sizes, anchor.position, anchor.yaw, spacing),
+                LayoutKind::Row => self.row_targets(&windows, &sizes, anchor, spacing),
                 LayoutKind::Tile => self.tile_targets(&windows, &sizes, &shown, &ray, anchor),
                 // Placed one by one below; after a reset, spread out as a row would be.
                 LayoutKind::Free if windows.iter().any(|(w, _)| self.replace.contains(w)) => {
@@ -396,6 +398,40 @@ impl WayrState {
                 geo::tile_pose(anchor.position, anchor.yaw, &tile, spacing)
             })
             .collect()
+    }
+
+    /// Row targets for one rostrum, ordered by rank; windows without one get the next
+    /// ranks (a new window joins the end, a reopened one goes back to its place).
+    fn row_targets(
+        &mut self,
+        windows: &[(
+            Window,
+            smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        )],
+        sizes: &[(f32, f32)],
+        anchor: rostrum::Pose,
+        spacing: geo::Spacing,
+    ) -> Vec<Pose> {
+        let mut next = windows
+            .iter()
+            .filter_map(|(w, _)| self.placements.get(w).and_then(|p| p.row))
+            .max()
+            .map_or(0, |r| r.saturating_add(1));
+        let mut ranks = Vec::with_capacity(windows.len());
+        for (w, _) in windows {
+            let placement = self.placements.entry(w.clone()).or_default();
+            ranks.push(*placement.row.get_or_insert_with(|| {
+                next = next.saturating_add(1);
+                next - 1
+            }));
+        }
+        let mut order: Vec<usize> = (0..windows.len()).collect();
+        order.sort_by_key(|&i| ranks[i]); // stable: equal ranks keep the opening order
+        let sorted: Vec<(f32, f32)> = order.iter().map(|&i| sizes[i]).collect();
+        let poses = geo::row_layout(&sorted, anchor.position, anchor.yaw, spacing);
+        let mut by_window: Vec<(usize, Pose)> = order.into_iter().zip(poses).collect();
+        by_window.sort_by_key(|(i, _)| *i);
+        by_window.into_iter().map(|(_, p)| p).collect()
     }
 
     /// The size (meters) to show this frame: the target, or a tween toward it.

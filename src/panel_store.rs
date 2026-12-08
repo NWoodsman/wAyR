@@ -7,7 +7,8 @@
 //! in `$XDG_STATE_HOME/wayr/panels`, one tab-separated line per window:
 //! `app_id  title  rostrum  width_factor height_factor  placement`, where placement is
 //! `free x y z qx qy qz qw`, `tile yaw pitch` or `-`; that file is migrated once. A scene
-//! file's entry keeps both the free pose and the tile, so each layout finds its own.
+//! file's entry keeps the free pose, the tile and the row rank, so each layout finds its
+//! own.
 
 // Window hashes by pointer identity, so its interior mutability is harmless as a key.
 #![allow(clippy::mutable_key_type)]
@@ -55,7 +56,11 @@ impl PartialEq for Record {
             (Some(a), Some(b)) => (a.yaw, a.pitch) == (b.yaw, b.pitch),
             _ => false,
         };
-        self.rostrum == other.rostrum && self.factor == other.factor && same_free && same_tile
+        self.rostrum == other.rostrum
+            && self.factor == other.factor
+            && same_free
+            && same_tile
+            && a.row == b.row
     }
 }
 
@@ -93,6 +98,9 @@ pub struct PanelEntry {
     /// Tile placement: yaw, pitch (radians).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tile: Option<[f32; 2]>,
+    /// Row placement: rank in the rostrum's row (lowest first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
 }
 
 impl PanelEntry {
@@ -107,6 +115,7 @@ impl PanelEntry {
                 [v.x, v.y, v.z, q.x, q.y, q.z, q.w]
             }),
             tile: r.placement.tile.map(|t| [t.yaw, t.pitch]),
+            row: r.placement.row,
         }
     }
 
@@ -143,7 +152,11 @@ impl PanelEntry {
         Some(Record {
             rostrum: slot,
             factor: (self.size[0], self.size[1]),
-            placement: Placement { free, tile },
+            placement: Placement {
+                free,
+                tile,
+                row: self.row,
+            },
         })
     }
 }
@@ -436,6 +449,7 @@ fn parse_line(line: &str) -> Option<(String, String, Record)> {
                     rotation,
                 }),
                 tile: None,
+                row: None,
             }
         }
         Some("tile") => {
@@ -449,6 +463,7 @@ fn parse_line(line: &str) -> Option<(String, String, Record)> {
                     pitch,
                     size_m: (0.0, 0.0), // set from the window when laid out
                 }),
+                row: None,
             }
         }
         _ => return None,
@@ -482,6 +497,7 @@ mod tests {
                     rotation: Quat::from_rotation_y(0.5),
                 }),
                 tile: None,
+                row: None,
             },
         }
     }
@@ -507,6 +523,7 @@ mod tests {
                     pitch: -0.1,
                     size_m: (1.0, 1.0),
                 }),
+                row: None,
             },
         };
         let (_, _, r) = parse_line(format_line("x", "", &tile).trim_end()).unwrap();
@@ -517,22 +534,27 @@ mod tests {
         assert!(parse_line("garbage").is_none());
     }
 
-    /// A panel's free pose and tile are both kept, so either layout finds its own spot.
+    /// A panel's free pose, tile and row rank are all kept, so each layout finds its
+    /// own spot.
     #[test]
-    fn entry_keeps_free_and_tile() {
+    fn entry_keeps_every_layout() {
         let mut r = free(1.0);
         r.placement.tile = Some(Tile {
             yaw: 0.3,
             pitch: -0.1,
             size_m: (1.0, 1.0),
         });
+        r.placement.row = Some(4);
         let entry = PanelEntry::new("foot", "t", &r);
-        assert!(entry.free.is_some() && entry.tile.is_some());
+        assert!(entry.free.is_some() && entry.tile.is_some() && entry.row == Some(4));
         let back = entry.record().unwrap();
         assert_eq!(back, r);
         let mut no_tile = r;
         no_tile.placement.tile = None;
         assert_ne!(back, no_tile);
+        let mut other_rank = r;
+        other_rank.placement.row = Some(5);
+        assert_ne!(back, other_rank);
     }
 
     #[test]

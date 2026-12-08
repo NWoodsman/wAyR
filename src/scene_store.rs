@@ -524,7 +524,8 @@ mod tests {
                 rostrum: 1,
                 size: [1.0, 1.4],
                 free: Some([0.3, 1.55, -1.6, 0.0, 0.0, 0.0, 1.0]),
-                tile: None,
+                tile: Some([0.2, -0.1]),
+                row: Some(2),
             }],
         };
         let text = toml::to_string(&file).unwrap();
