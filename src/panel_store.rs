@@ -6,7 +6,8 @@
 //! the scene's file (`scene_store`) as `[[panel]]` tables. Before scene files they were
 //! in `$XDG_STATE_HOME/wayr/panels`, one tab-separated line per window:
 //! `app_id  title  rostrum  width_factor height_factor  placement`, where placement is
-//! `free x y z qx qy qz qw`, `tile yaw pitch` or `-`; that file is migrated once.
+//! `free x y z qx qy qz qw`, `tile yaw pitch` or `-`; that file is migrated once. A scene
+//! file's entry keeps both the free pose and the tile, so each layout finds its own.
 
 // Window hashes by pointer identity, so its interior mutability is harmless as a key.
 #![allow(clippy::mutable_key_type)]
@@ -38,22 +39,23 @@ pub struct Record {
     pub rostrum: usize,
     /// Size factor of the usable area (see `panel_size`).
     pub factor: (f32, f32),
-    pub placement: Option<Placement>,
+    pub placement: Placement,
 }
 
 impl PartialEq for Record {
     fn eq(&self, other: &Self) -> bool {
-        let same_placement = match (self.placement, other.placement) {
+        let (a, b) = (self.placement, other.placement);
+        let same_free = match (a.free, b.free) {
             (None, None) => true,
-            (Some(Placement::Free(a)), Some(Placement::Free(b))) => {
-                a.position == b.position && a.rotation == b.rotation
-            }
-            (Some(Placement::Tile(a)), Some(Placement::Tile(b))) => {
-                (a.yaw, a.pitch) == (b.yaw, b.pitch)
-            }
+            (Some(a), Some(b)) => a.position == b.position && a.rotation == b.rotation,
             _ => false,
         };
-        self.rostrum == other.rostrum && self.factor == other.factor && same_placement
+        let same_tile = match (a.tile, b.tile) {
+            (None, None) => true,
+            (Some(a), Some(b)) => (a.yaw, a.pitch) == (b.yaw, b.pitch),
+            _ => false,
+        };
+        self.rostrum == other.rostrum && self.factor == other.factor && same_free && same_tile
     }
 }
 
@@ -95,21 +97,16 @@ pub struct PanelEntry {
 
 impl PanelEntry {
     fn new(app_id: &str, title: &str, r: &Record) -> Self {
-        let (free, tile) = match r.placement {
-            Some(Placement::Free(p)) => {
-                let (v, q) = (p.position, p.rotation);
-                (Some([v.x, v.y, v.z, q.x, q.y, q.z, q.w]), None)
-            }
-            Some(Placement::Tile(t)) => (None, Some([t.yaw, t.pitch])),
-            None => (None, None),
-        };
         Self {
             app_id: app_id.to_string(),
             title: title.to_string(),
             rostrum: rostrum::slot_name(r.rostrum),
             size: [r.factor.0, r.factor.1],
-            free,
-            tile,
+            free: r.placement.free.map(|p| {
+                let (v, q) = (p.position, p.rotation);
+                [v.x, v.y, v.z, q.x, q.y, q.z, q.w]
+            }),
+            tile: r.placement.tile.map(|t| [t.yaw, t.pitch]),
         }
     }
 
@@ -120,29 +117,33 @@ impl PanelEntry {
         if self.app_id.is_empty() || !ok(self.size[0]) || !ok(self.size[1]) {
             return None;
         }
-        let placement = match (self.free, self.tile) {
-            (Some([x, y, z, qx, qy, qz, qw]), _) => {
+        let free = match self.free {
+            Some([x, y, z, qx, qy, qz, qw]) => {
                 let q = Quat::from_xyzw(qx, qy, qz, qw);
                 let position = Vec3::new(x, y, z);
                 if !q.is_finite() || q.length() < 1e-3 || !position.is_finite() {
                     return None;
                 }
-                Some(Placement::Free(Pose {
+                Some(Pose {
                     position,
                     rotation: q.normalize(),
-                }))
+                })
             }
-            (None, Some([yaw, pitch])) => Some(Placement::Tile(Tile {
+            None => None,
+        };
+        let tile = match self.tile {
+            Some([yaw, pitch]) if yaw.is_finite() && pitch.is_finite() => Some(Tile {
                 yaw,
                 pitch,
                 size_m: (0.0, 0.0), // set from the window when laid out
-            })),
-            (None, None) => None,
+            }),
+            Some(_) => return None,
+            None => None,
         };
         Some(Record {
             rostrum: slot,
             factor: (self.size[0], self.size[1]),
-            placement,
+            placement: Placement { free, tile },
         })
     }
 }
@@ -295,10 +296,8 @@ impl WayrState {
                 let slot = ruled.unwrap_or(saved.rostrum);
                 if self.rostrums.get(slot).is_some() {
                     self.window_rostrum.insert(window.clone(), slot);
-                    if slot == saved.rostrum
-                        && let Some(placement) = saved.placement
-                    {
-                        self.placements.insert(window.clone(), placement);
+                    if slot == saved.rostrum {
+                        self.placements.insert(window.clone(), saved.placement);
                     }
                 }
                 if saved.factor != (1.0, 1.0) {
@@ -320,7 +319,7 @@ impl WayrState {
         Record {
             rostrum: self.rostrum_of(window),
             factor: self.panel_factor(window),
-            placement: self.placements.get(window).copied(),
+            placement: self.placements.get(window).copied().unwrap_or_default(),
         }
     }
 
@@ -383,16 +382,16 @@ fn clean(s: &str) -> String {
 
 #[cfg(test)]
 fn format_line(app_id: &str, title: &str, r: &Record) -> String {
-    let placement = match r.placement {
-        Some(Placement::Free(p)) => {
+    let placement = match (r.placement.free, r.placement.tile) {
+        (Some(p), _) => {
             let (v, q) = (p.position, p.rotation);
             format!(
                 "free {} {} {} {} {} {} {}",
                 v.x, v.y, v.z, q.x, q.y, q.z, q.w
             )
         }
-        Some(Placement::Tile(t)) => format!("tile {} {}", t.yaw, t.pitch),
-        None => "-".into(),
+        (None, Some(t)) => format!("tile {} {}", t.yaw, t.pitch),
+        (None, None) => "-".into(),
     };
     format!(
         "{}\t{}\t{}\t{} {}\t{}\n",
@@ -421,7 +420,7 @@ fn parse_line(line: &str) -> Option<(String, String, Record)> {
     };
     let words: Vec<&str> = placement.split_whitespace().collect();
     let placement = match words.first().copied() {
-        Some("-") => None,
+        Some("-") => Placement::default(),
         Some("free") => {
             let [x, y, z, qx, qy, qz, qw] = nums(&words[1..].join(" "))?[..] else {
                 return None;
@@ -431,20 +430,26 @@ fn parse_line(line: &str) -> Option<(String, String, Record)> {
                 return None;
             }
             let rotation = q.normalize();
-            Some(Placement::Free(Pose {
-                position: Vec3::new(x, y, z),
-                rotation,
-            }))
+            Placement {
+                free: Some(Pose {
+                    position: Vec3::new(x, y, z),
+                    rotation,
+                }),
+                tile: None,
+            }
         }
         Some("tile") => {
             let [yaw, pitch] = nums(&words[1..].join(" "))?[..] else {
                 return None;
             };
-            Some(Placement::Tile(Tile {
-                yaw,
-                pitch,
-                size_m: (0.0, 0.0), // set from the window when laid out
-            }))
+            Placement {
+                free: None,
+                tile: Some(Tile {
+                    yaw,
+                    pitch,
+                    size_m: (0.0, 0.0), // set from the window when laid out
+                }),
+            }
         }
         _ => return None,
     };
@@ -471,10 +476,13 @@ mod tests {
         Record {
             rostrum: 1,
             factor: (0.8, 1.0),
-            placement: Some(Placement::Free(Pose {
-                position: Vec3::new(x, 1.6, -2.0),
-                rotation: Quat::from_rotation_y(0.5),
-            })),
+            placement: Placement {
+                free: Some(Pose {
+                    position: Vec3::new(x, 1.6, -2.0),
+                    rotation: Quat::from_rotation_y(0.5),
+                }),
+                tile: None,
+            },
         }
     }
 
@@ -485,24 +493,46 @@ mod tests {
         assert_eq!((app.as_str(), title.as_str()), ("foot", "a b"));
         assert_eq!(r.rostrum, 1);
         assert_eq!(r.factor, (0.8, 1.0));
-        let Some(Placement::Free(p)) = r.placement else {
+        let Some(p) = r.placement.free else {
             panic!("free")
         };
         assert!(p.position.abs_diff_eq(Vec3::new(1.0, 1.6, -2.0), 1e-5));
         let tile = Record {
             rostrum: 9,
             factor: (1.0, 1.0),
-            placement: Some(Placement::Tile(Tile {
-                yaw: 0.3,
-                pitch: -0.1,
-                size_m: (1.0, 1.0),
-            })),
+            placement: Placement {
+                free: None,
+                tile: Some(Tile {
+                    yaw: 0.3,
+                    pitch: -0.1,
+                    size_m: (1.0, 1.0),
+                }),
+            },
         };
         let (_, _, r) = parse_line(format_line("x", "", &tile).trim_end()).unwrap();
-        assert!(matches!(r.placement, Some(Placement::Tile(t)) if t.yaw == 0.3 && t.pitch == -0.1));
+        assert!(r.placement.free.is_none());
+        assert!(matches!(r.placement.tile, Some(t) if t.yaw == 0.3 && t.pitch == -0.1));
         assert_eq!(r.rostrum, 9);
         assert!(parse_line("foot\tt\t11\t1 1\t-").is_none());
         assert!(parse_line("garbage").is_none());
+    }
+
+    /// A panel's free pose and tile are both kept, so either layout finds its own spot.
+    #[test]
+    fn entry_keeps_free_and_tile() {
+        let mut r = free(1.0);
+        r.placement.tile = Some(Tile {
+            yaw: 0.3,
+            pitch: -0.1,
+            size_m: (1.0, 1.0),
+        });
+        let entry = PanelEntry::new("foot", "t", &r);
+        assert!(entry.free.is_some() && entry.tile.is_some());
+        let back = entry.record().unwrap();
+        assert_eq!(back, r);
+        let mut no_tile = r;
+        no_tile.placement.tile = None;
+        assert_ne!(back, no_tile);
     }
 
     #[test]

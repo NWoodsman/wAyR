@@ -1,5 +1,7 @@
 //! Applies each rostrum's layout to its windows every tick (see `scene::layout` for the
 //! geometry). Free and tile windows keep a stored placement; row windows are recomputed.
+//! A window keeps its free pose and its tile while another layout shows it, so switching
+//! its rostrum back flies it to where it was.
 //! Any change of a window's target pose (new window, close, layout switch, rebind) tweens
 //! the panel from where it is shown now.
 
@@ -26,13 +28,14 @@ const PUSH_FACTOR: f32 = 1.1;
 const PUSH_MIN_M: f32 = 0.3;
 const PUSH_MAX_M: f32 = 50.0;
 
-/// Where a window lives in a free or tile layout.
-#[derive(Debug, Clone, Copy)]
-pub enum Placement {
-    /// World pose, fixed in space.
-    Free(Pose),
-    /// On the rostrum sphere, relative to the rostrum (moves when it is rebound).
-    Tile(Tile),
+/// Where a window lives in the free and tile layouts. Each layout sets only its own
+/// field, so the other survives a layout switch and is used again on the way back.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Placement {
+    /// Free: world pose, fixed in space.
+    pub free: Option<Pose>,
+    /// Tile: on the rostrum sphere, relative to the rostrum (moves when it is rebound).
+    pub tile: Option<Tile>,
 }
 
 /// A free panel being carried with `Ctrl+left drag` (Navigate).
@@ -82,7 +85,7 @@ impl WayrState {
             tracing::debug!(?kind, "push/pull needs the free layout");
             return;
         }
-        let Some(Placement::Free(pose)) = self.placements.get(window).copied() else {
+        let Some(pose) = self.placements.get(window).and_then(|p| p.free) else {
             return;
         };
         let offset = pose.position - self.camera.position;
@@ -93,8 +96,7 @@ impl WayrState {
         let to = (distance * PUSH_FACTOR.powi(notches)).clamp(PUSH_MIN_M, PUSH_MAX_M);
         let position = self.camera.position + offset * (to / distance);
         tracing::debug!(id = ?self.window_id(window), from = distance, to, "panel push");
-        self.placements
-            .insert(window.clone(), Placement::Free(Pose { position, ..pose }));
+        self.set_free(window, Pose { position, ..pose });
         self.scene_dirty = true;
     }
 
@@ -226,12 +228,7 @@ impl WayrState {
                 .collect();
 
             let targets: Vec<Pose> = match kind {
-                LayoutKind::Row => {
-                    for (w, _) in &windows {
-                        self.placements.remove(w);
-                    }
-                    geo::row_layout(&sizes, anchor.position, anchor.yaw, spacing)
-                }
+                LayoutKind::Row => geo::row_layout(&sizes, anchor.position, anchor.yaw, spacing),
                 LayoutKind::Tile => self.tile_targets(&windows, &sizes, &shown, &ray, anchor),
                 // Placed one by one below; after a reset, spread out as a row would be.
                 LayoutKind::Free if windows.iter().any(|(w, _)| self.replace.contains(w)) => {
@@ -249,25 +246,25 @@ impl WayrState {
                 let target = match kind {
                     LayoutKind::Free if dragged.is_some() => {
                         let p = dragged.unwrap();
-                        self.placements.insert(window.clone(), Placement::Free(p));
+                        self.set_free(&window, p);
                         p
                     }
                     LayoutKind::Free if self.replace.contains(&window) => {
-                        self.placements
-                            .insert(window.clone(), Placement::Free(targets[i]));
+                        self.set_free(&window, targets[i]);
                         targets[i]
                     }
-                    LayoutKind::Free => match self.placements.get(&window) {
-                        Some(Placement::Free(p)) => *p,
-                        _ => {
-                            // A layout switch freezes it where it is; a new window goes
-                            // where the center ray points.
+                    LayoutKind::Free => match self.placements.get(&window).and_then(|p| p.free) {
+                        // Its own spot, also after a stay in another layout.
+                        Some(p) => p,
+                        None => {
+                            // Never free before: a layout switch freezes it where it is;
+                            // a new window goes where the center ray points.
                             let placed: Vec<PanelGeom> = out.iter().map(|(_, g)| *g).collect();
                             let p = shown
                                 .get(&window)
                                 .copied()
                                 .unwrap_or_else(|| geo::free_pose(&ray, look, &placed, spacing));
-                            self.placements.insert(window.clone(), Placement::Free(p));
+                            self.set_free(&window, p);
                             p
                         }
                     },
@@ -370,18 +367,15 @@ impl WayrState {
         let spacing = self.spacing();
         let mut tiles: Vec<Tile> = windows
             .iter()
-            .filter_map(|(w, _)| match self.placements.get(w) {
-                Some(Placement::Tile(t)) => Some(*t),
-                _ => None,
-            })
+            .filter_map(|(w, _)| self.placements.get(w).and_then(|p| p.tile))
             .collect();
         windows
             .iter()
             .zip(sizes)
             .map(|((w, _), &size_m)| {
-                let tile = match self.placements.get(w) {
-                    Some(Placement::Tile(t)) => Tile { size_m, ..*t },
-                    _ => {
+                let tile = match self.placements.get(w).and_then(|p| p.tile) {
+                    Some(t) => Tile { size_m, ..t },
+                    None => {
                         // Switching in: snap from where it is. New: follow the ray.
                         let dir = shown
                             .get(w)
@@ -398,7 +392,7 @@ impl WayrState {
                         t
                     }
                 };
-                self.placements.insert(w.clone(), Placement::Tile(tile));
+                self.placements.entry(w.clone()).or_default().tile = Some(tile);
                 geo::tile_pose(anchor.position, anchor.yaw, &tile, spacing)
             })
             .collect()
@@ -512,6 +506,11 @@ impl WayrState {
             }
             self.restore_panel(&window, &app_id, &title, ruled);
         }
+    }
+
+    /// Store a window's free pose, keeping its tile.
+    fn set_free(&mut self, window: &Window, pose: Pose) {
+        self.placements.entry(window.clone()).or_default().free = Some(pose);
     }
 
     /// Panel spacing from the config.
