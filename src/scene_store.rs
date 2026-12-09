@@ -517,6 +517,7 @@ mod tests {
                 yaw: 0.5,
                 pitch: 0.0,
                 layout: Some("tile".into()),
+                radius: Some(2.5),
             }],
             panels: vec![PanelEntry {
                 app_id: "foot".into(),

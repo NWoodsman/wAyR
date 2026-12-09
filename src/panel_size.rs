@@ -43,7 +43,7 @@ enum WheelAction {
     Width,
     /// Ctrl+Shift: panel height.
     Height,
-    /// Shift+Alt: push/pull a free panel along the view.
+    /// Shift+Alt: push/pull a free panel along the view, or a tile/row rostrum's radius.
     Depth,
 }
 

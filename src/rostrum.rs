@@ -40,6 +40,8 @@ pub struct Rostrums {
     slots: [Option<Pose>; SLOTS],
     /// None: the config's default layout.
     layouts: [Option<LayoutKind>; SLOTS],
+    /// Tile/row radius (meters) set with `Shift+Alt+wheel`; None: the config's.
+    radii: [Option<f32>; SLOTS],
     /// Slots bound or changed at runtime (or loaded from the state file): they override
     /// config seeds and are the only ones saved.
     from_state: [bool; SLOTS],
@@ -62,6 +64,9 @@ pub struct RostrumEntry {
     pub pitch: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
+    /// Tile/row radius, meters (default: the config's `[panels] radius_m`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
 }
 
 struct Flight {
@@ -77,6 +82,7 @@ impl Rostrums {
         let mut r = Self {
             slots: [None; SLOTS],
             layouts: [None; SLOTS],
+            radii: [None; SLOTS],
             from_state: [false; SLOTS],
             default_layout: LayoutKind::default(),
             current: 0,
@@ -99,6 +105,7 @@ impl Rostrums {
                     yaw: p.yaw,
                     pitch: p.pitch,
                     layout: self.layouts[i].map(|l| l.name().to_string()),
+                    radius: self.radii[i],
                 })
             })
             .collect()
@@ -114,6 +121,7 @@ impl Rostrums {
         self.from_state = [false; SLOTS];
         self.slots = [None; SLOTS];
         self.layouts = [None; SLOTS];
+        self.radii = [None; SLOTS];
         for e in entries {
             let Some(slot) = e.number.checked_sub(1).filter(|s| *s < SLOTS) else {
                 continue;
@@ -132,6 +140,7 @@ impl Rostrums {
                 pitch: e.pitch,
             });
             self.layouts[slot] = e.layout.as_deref().and_then(LayoutKind::from_name);
+            self.radii[slot] = e.radius.filter(|r| r.is_finite() && *r > 0.0);
             self.from_state[slot] = true;
         }
         self.apply_config(seeds, default);
@@ -151,6 +160,7 @@ impl Rostrums {
                 yaw: p.yaw,
                 pitch: p.pitch,
                 layout: layout.map(|l| l.name().to_string()),
+                radius: None,
             })
             .collect()
     }
@@ -165,6 +175,7 @@ impl Rostrums {
         for slot in (0..SLOTS).filter(|&s| !self.from_state[s]) {
             self.slots[slot] = (slot == 0).then(|| Pose::of(&Camera::home()));
             self.layouts[slot] = None;
+            self.radii[slot] = None;
         }
         for &(slot, pose, layout) in seeds {
             if !self.from_state[slot] {
@@ -191,6 +202,20 @@ impl Rostrums {
         self.save();
     }
 
+    /// A slot's tile/row radius, if set (else the config's).
+    pub fn radius(&self, slot: usize) -> Option<f32> {
+        self.radii[slot]
+    }
+
+    /// Set a slot's tile/row radius (`Shift+Alt+wheel`).
+    pub fn set_radius(&mut self, slot: usize, radius: f32) {
+        self.radii[slot] = Some(radius);
+        if self.slots[slot].is_some() {
+            self.from_state[slot] = true;
+        }
+        self.save();
+    }
+
     /// Whether a slot has a pose (bound at runtime or seeded by the config).
     pub fn is_bound(&self, slot: usize) -> bool {
         self.slots[slot].is_some()
@@ -207,11 +232,12 @@ impl Rostrums {
     }
 
     /// Reset workspace: keep slot 1's pose and layout, unbind the rest (config seeds
-    /// fill them again).
+    /// fill them again). Every radius goes back to the config's.
     pub fn reset(&mut self, seeds: &[(usize, Pose, Option<LayoutKind>)], default: LayoutKind) {
         let keep = (self.slots[0], self.layouts[0]);
         self.slots = [None; SLOTS];
         self.layouts = [None; SLOTS];
+        self.radii = [None; SLOTS];
         self.from_state = [false; SLOTS];
         self.apply_config(seeds, default);
         if let Some(pose) = keep.0 {
@@ -385,11 +411,37 @@ mod tests {
         assert_eq!(parse_line("garbage"), None);
     }
 
+    /// A rostrum's radius is saved with it, comes back from the scene file (bad values
+    /// dropped) and goes back to the config's on reset.
+    #[test]
+    fn radius_is_saved_and_reset() {
+        let mut r = Rostrums::new();
+        assert_eq!(r.radius(0), None);
+        r.set_radius(0, 2.5);
+        r.set_radius(3, 4.0); // unbound: kept for its panels, but not saved
+        assert_eq!(r.radius(0), Some(2.5));
+        let entries = r.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].radius, Some(2.5));
+
+        let mut back = Rostrums::new();
+        back.set_entries(&entries, &[], LayoutKind::Free);
+        assert_eq!(back.radius(0), Some(2.5));
+        let mut bad = entries.clone();
+        bad[0].radius = Some(f32::NAN);
+        back.set_entries(&bad, &[], LayoutKind::Free);
+        assert_eq!(back.radius(0), None);
+
+        r.reset(&[], LayoutKind::Free);
+        assert_eq!((r.radius(0), r.radius(3)), (None, None));
+    }
+
     #[test]
     fn runtime_binds_beat_config_seeds() {
         let mut r = Rostrums {
             slots: [None; SLOTS],
             layouts: [None; SLOTS],
+            radii: [None; SLOTS],
             from_state: [false; SLOTS],
             default_layout: LayoutKind::default(),
             current: 0,
@@ -426,6 +478,7 @@ mod tests {
         let mut r = Rostrums {
             slots: [None; SLOTS],
             layouts: [None; SLOTS],
+            radii: [None; SLOTS],
             from_state: [false; SLOTS],
             default_layout: LayoutKind::default(),
             current: 0,

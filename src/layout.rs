@@ -82,13 +82,35 @@ impl WayrState {
 }
 
 impl WayrState {
-    /// `Shift+Alt+wheel`: move a free panel along the line from the camera through it,
-    /// `notches` steps outward (negative: inward), keeping its orientation. Free layout
-    /// only: tile and row panels are placed by their layout.
+    /// `Shift+Alt+wheel`, `notches` steps outward (negative: inward). Free layout: move
+    /// the panel along the line from the camera through it, keeping its orientation.
+    /// Tile and row: grow or shrink the rostrum's sphere, so all its panels move along
+    /// the lines from the rostrum point, keeping their angles, size and facing. Tiles
+    /// can't be pulled in past where two of them would start to overlap.
     pub fn push_panel(&mut self, window: &Window, notches: i32) {
-        let kind = self.rostrums.layout(self.rostrum_of(window));
+        let slot = self.rostrum_of(window);
+        let kind = self.rostrums.layout(slot);
         if kind != LayoutKind::Free {
-            tracing::debug!(?kind, "push/pull needs the free layout");
+            let from = self.rostrum_spacing(slot).radius;
+            let mut to = (from * PUSH_FACTOR.powi(notches)).clamp(PUSH_MIN_M, PUSH_MAX_M);
+            if kind == LayoutKind::Tile && to < from {
+                // Tiles keep their angles: stop before they start to overlap.
+                let tiles: Vec<Tile> = self
+                    .panels
+                    .iter()
+                    .filter(|w| self.rostrum_of(w) == slot && self.parent_window(w).is_none())
+                    .filter_map(|w| self.placements.get(w).and_then(|p| p.tile))
+                    .collect();
+                to = to.max(geo::min_tile_radius(&tiles, from));
+            }
+            tracing::debug!(
+                rostrum = rostrum::slot_name(slot),
+                from,
+                to,
+                "rostrum radius"
+            );
+            self.rostrums.set_radius(slot, to);
+            self.scene_dirty = true;
             return;
         }
         let Some(pose) = self.placements.get(window).and_then(|p| p.free) else {
@@ -216,6 +238,8 @@ impl WayrState {
                 .get(slot)
                 .unwrap_or_else(|| rostrum::Pose::of(&Camera::home()));
             let kind = self.rostrums.layout(slot);
+            // Tile and row: the rostrum's own radius.
+            let ring = self.rostrum_spacing(slot);
             // New windows go where you're looking when they open on the rostrum you're at;
             // sent elsewhere (a rule), or while flying there, they go to the center of
             // that rostrum's view.
@@ -243,14 +267,14 @@ impl WayrState {
                         .filter(|d| windows.iter().any(|(w, _)| *w == d.window))
                         .map(|d| (d.window.clone(), self.drag_pose(d)));
                     if let Some((window, pose)) = held {
-                        self.drag_row_rank(&windows, &sizes, anchor, spacing, &window, &pose);
+                        self.drag_row_rank(&windows, &sizes, anchor, ring, &window, &pose);
                     }
-                    self.row_targets(&windows, &sizes, anchor, spacing)
+                    self.row_targets(&windows, &sizes, anchor, ring)
                 }
-                LayoutKind::Tile => self.tile_targets(&windows, &sizes, &shown, &ray, anchor),
+                LayoutKind::Tile => self.tile_targets(&windows, &sizes, &shown, &ray, anchor, ring),
                 // Placed one by one below; after a reset, spread out as a row would be.
                 LayoutKind::Free if windows.iter().any(|(w, _)| self.replace.contains(w)) => {
-                    geo::row_layout(&sizes, anchor.position, anchor.yaw, spacing)
+                    geo::row_layout(&sizes, anchor.position, anchor.yaw, ring)
                 }
                 LayoutKind::Free => Vec::new(),
             };
@@ -383,8 +407,8 @@ impl WayrState {
         shown: &HashMap<Window, Pose>,
         ray: &Ray,
         anchor: rostrum::Pose,
+        spacing: geo::Spacing,
     ) -> Vec<Pose> {
-        let spacing = self.spacing();
         let mut tiles: Vec<Tile> = windows
             .iter()
             .filter_map(|(w, _)| self.placements.get(w).and_then(|p| p.tile))
@@ -598,6 +622,16 @@ impl WayrState {
     /// Store a window's free pose, keeping its tile.
     fn set_free(&mut self, window: &Window, pose: Pose) {
         self.placements.entry(window.clone()).or_default().free = Some(pose);
+    }
+
+    /// Tile/row spacing around a rostrum: the config's, with the rostrum's own radius
+    /// if it has one (`Shift+Alt+wheel`).
+    pub fn rostrum_spacing(&self, slot: usize) -> geo::Spacing {
+        let s = self.spacing();
+        geo::Spacing {
+            radius: self.rostrums.radius(slot).unwrap_or(s.radius),
+            ..s
+        }
     }
 
     /// Panel spacing from the config.

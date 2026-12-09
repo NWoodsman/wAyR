@@ -204,10 +204,14 @@ which waypipe forwards.
   - `radial`: panels on an arc (or cylinder rows) of radius `r`, each facing the center.
   - `stack`: horizontal row at the same distance, flat or slightly curved.
 - A hotkey cycles the current rostrum's layout, and its panels tween to their new poses.
-- **Push/pull (free layout only):** `Shift+Alt+wheel` in Navigate moves the aimed (or
-  focused) panel along the line from the camera through it, 10% of its distance per notch
-  (0.3–50 m), keeping its orientation; scrolling up pulls it closer. Tile and row panels
-  are placed by their layout and ignore it.
+- **Push/pull:** `Shift+Alt+wheel` in Navigate, 10% per notch (0.3–50 m); scrolling up
+  pulls closer. Free layout: moves the aimed (or focused) panel along the line from the
+  camera through it, keeping its orientation. Tile and row: changes the radius of that
+  panel's rostrum, so all its panels move along the lines from the rostrum point (the
+  sphere grows or shrinks), keeping their angles, size and facing; rows recompute their
+  gaps for the new circle. Pulling tiles in stops where two of them would start to
+  overlap (they keep their angles, so a smaller sphere brings their edges together). The radius is saved with the rostrum (`radius` in its
+  `[[rostrum]]` entry); reset workspace restores the config's.
 - **Carry (free and row layouts):** `Ctrl+left drag` in Navigate grabs the panel under
   the reticle. While held, the grabbed point stays on the center ray at its grab distance
   and the panel faces the camera square-on (normal along the ray, no roll), so mouselook

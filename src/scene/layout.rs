@@ -168,6 +168,39 @@ fn tiles_overlap(a: &Tile, b: &Tile, radius: f32) -> bool {
     dx < tol * (a.size_m.0 + b.size_m.0) / 2.0 && dy < tol * (a.size_m.1 + b.size_m.1) / 2.0
 }
 
+/// The smallest radius (no larger than `from`) at which no two tiles that are clear of
+/// each other at `from` overlap: pulling a tile rostrum in stops there. Overlap is
+/// measured as in `tiles_overlap` (arc lengths, without its tolerance), which shrinks
+/// linearly with the radius, so each pair has an exact touching radius.
+pub fn min_tile_radius(tiles: &[Tile], from: f32) -> f32 {
+    let mut min = 0.0f32;
+    for (i, a) in tiles.iter().enumerate() {
+        for b in &tiles[i + 1..] {
+            let pitch = (a.pitch + b.pitch) / 2.0;
+            let dyaw = (a.yaw - b.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            let x = dyaw.abs() * pitch.cos();
+            let y = (a.pitch - b.pitch).abs();
+            // They overlap below both of these: the horizontal and vertical extents meet.
+            let rx = if x > 1e-6 {
+                (a.size_m.0 + b.size_m.0) / 2.0 / x
+            } else {
+                f32::INFINITY
+            };
+            let ry = if y > 1e-6 {
+                (a.size_m.1 + b.size_m.1) / 2.0 / y
+            } else {
+                f32::INFINITY
+            };
+            let touch = rx.min(ry);
+            if touch <= from {
+                min = min.max(touch);
+            }
+        }
+    }
+    min.min(from)
+}
+
 /// Row mode around `center`, centered on `facing`. Rows fill the full circle, shrinking
 /// gaps from `s.gap` down to `ROW_MIN_GAP_M`; the next row goes above.
 pub fn row_layout(sizes_m: &[(f32, f32)], center: Vec3, facing: f32, s: Spacing) -> Vec<Pose> {
@@ -223,6 +256,41 @@ mod tests {
         radius: ARC_RADIUS_M,
         gap: ARC_GAP_M,
     };
+
+    /// Pulling in stops where tiles meet: just above it they're clear, below it the
+    /// nearest pair overlaps; a pair that already overlaps doesn't hold it back.
+    #[test]
+    fn tile_pull_in_stops_where_tiles_meet() {
+        let mut tiles = vec![attach_tile(&[], (0.0, 0.0), SIZE, S)];
+        for dir in [(0.5, 0.0), (0.0, 0.6), (-0.5, 0.0)] {
+            let t = attach_tile(&tiles, dir, SIZE, S);
+            tiles.push(t);
+        }
+        let min = min_tile_radius(&tiles, S.radius);
+        assert!(min > 0.3 && min < S.radius, "min {min}");
+        let strict = |r: f32| {
+            tiles.iter().enumerate().all(|(i, a)| {
+                tiles[i + 1..].iter().all(|b| {
+                    let pitch = (a.pitch + b.pitch) / 2.0;
+                    let dyaw = (a.yaw - b.yaw).abs();
+                    let dx = dyaw * r * pitch.cos();
+                    let dy = (a.pitch - b.pitch).abs() * r;
+                    dx >= (a.size_m.0 + b.size_m.0) / 2.0 - 1e-4
+                        || dy >= (a.size_m.1 + b.size_m.1) / 2.0 - 1e-4
+                })
+            })
+        };
+        assert!(strict(min) && strict(S.radius));
+        assert!(!strict(min * 0.95));
+        // Already overlapping (same spot): ignored.
+        tiles.push(tiles[0]);
+        assert_eq!(min_tile_radius(&tiles, S.radius), min);
+        // Never above where it starts (pairs two steps apart may still touch below).
+        for from in [min * 0.5, min * 0.3, 0.1] {
+            assert!(min_tile_radius(&tiles, from) <= from);
+        }
+        assert_eq!(min_tile_radius(&tiles[..1], S.radius), 0.0);
+    }
 
     #[test]
     fn layout_cycle() {
