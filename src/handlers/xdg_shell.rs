@@ -65,7 +65,7 @@ impl XdgShellHandler for WayrState {
         if self.desktop_window.as_ref() == Some(&window) {
             let root = self.root_window(&window);
             if root != window {
-                self.desktop_window = Some(root);
+                self.show_in_2d(&root);
             }
         }
     }

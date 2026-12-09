@@ -39,7 +39,7 @@ impl WayrState {
         };
         // A dialog's family is shown together: frame the root.
         let window = self.root_window(&window);
-        // Oversized: resize to the screen first; `tick` calls back when it has.
+        // Not screen-sized: resize to the screen first; `tick` calls back when it has.
         if self.begin_fill_2d(&window) {
             return;
         }
@@ -92,7 +92,7 @@ impl WayrState {
         }
         self.view = ViewMode::Space3D;
         self.desktop_window = None;
-        // An oversized window was shown at the screen size; it grows back in 3D.
+        // A window shown at the screen size gets its own size back in 3D.
         self.end_fill_2d();
         self.scene_dirty = true;
         // The camera still frames the window exactly, so the first 3D frame matches.

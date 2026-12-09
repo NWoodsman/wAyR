@@ -102,10 +102,10 @@ impl WayrState {
         }
     }
 
-    /// Whether the window's own size fits the usable area (shown as-is in 2D).
-    pub fn fits_screen(&self, window: &Window) -> bool {
+    /// Whether the window is already the usable area's size (shown as-is in 2D).
+    pub fn is_screen_size(&self, window: &Window) -> bool {
         let (w, h) = self.panel_factor(window);
-        w <= 1.0 + 1e-4 && h <= 1.0 + 1e-4
+        (w - 1.0).abs() <= 1e-4 && (h - 1.0).abs() <= 1e-4
     }
 
     /// Configure the window to `window_size` and place it for 2D. Call after any change
@@ -277,10 +277,11 @@ impl WayrState {
         self.scene_dirty = true;
     }
 
-    /// Start showing an oversized window at the usable area before flying into 2D.
+    /// Start showing a window that isn't screen-sized at the usable area before flying
+    /// into 2D (its panel eases to the new size during the flight).
     /// Returns true if `enter_2d` must wait (`fill_ready` finishes it).
     pub fn begin_fill_2d(&mut self, window: &Window) -> bool {
-        if self.fits_screen(window) || self.fill_2d.as_ref() == Some(window) {
+        if self.is_screen_size(window) || self.fill_2d.as_ref() == Some(window) {
             return false;
         }
         self.fill_2d = Some(window.clone());
@@ -312,6 +313,21 @@ impl WayrState {
             return Some(window);
         }
         None
+    }
+
+    /// Show `window` in 2D (already in 2D: no fly-in): it takes the whole usable area,
+    /// and the window shown before it gets its own size back.
+    pub fn show_in_2d(&mut self, window: &Window) {
+        self.leave_fullscreen_unless(window);
+        if self.fill_2d.as_ref() != Some(window) {
+            self.end_fill_2d();
+            if !self.is_screen_size(window) && self.fullscreen.as_ref() != Some(window) {
+                self.fill_2d = Some(window.clone());
+                self.apply_window_size(window);
+            }
+        }
+        self.desktop_window = Some(window.clone());
+        self.scene_dirty = true;
     }
 
     /// Leaving 2D: give a window shown full-screen its own size back.
