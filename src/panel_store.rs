@@ -1,6 +1,7 @@
-//! Saved panels: each window's rostrum, size and placement, remembered by app id (and
-//! the title it opened with) so a reopened app, in this run or after a restart, goes
-//! back where it was. `Ctrl+Shift+R` (reset workspace) forgets them all.
+//! Saved panels: each open window's rostrum, size and placement, remembered by app id
+//! (and the title it opened with) so after a restart the app goes back where it was.
+//! Closing a window forgets its entry, so a new window never takes an old one's place.
+//! `Ctrl+Shift+R` (reset workspace) forgets them all.
 //!
 //! Saved panels belong to the scene (positions only make sense in it): they persist in
 //! the scene's file (`scene_store`) as `[[panel]]` tables. Before scene files they were
@@ -249,6 +250,14 @@ impl PanelStore {
         }
     }
 
+    /// Forget a closed window's entry: a window opened later starts afresh rather than
+    /// taking its place.
+    pub fn remove(&mut self, id: u64) {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.id != id);
+        self.dirty |= self.entries.len() != before;
+    }
+
     /// Forget every entry except the live windows' (`keep`).
     pub fn reset(&mut self, keep: &HashSet<u64>) {
         self.entries.retain(|e| keep.contains(&e.id));
@@ -338,6 +347,15 @@ impl WayrState {
 
     /// Once per loop iteration: record the live windows' state and write if due.
     pub fn sync_panel_store(&mut self) {
+        let closed: Vec<u64> = self
+            .panel_entries
+            .iter()
+            .filter(|(w, _)| !self.panels.contains(w))
+            .map(|(_, &id)| id)
+            .collect();
+        for id in closed {
+            self.panel_store.remove(id);
+        }
         self.panel_entries.retain(|w, _| self.panels.contains(w));
         let records: Vec<(u64, Record)> = self
             .panel_entries
@@ -573,6 +591,18 @@ mod tests {
         assert!(s.claim("gimp", "x", &none).is_none());
         s.reset(&HashSet::from([b]));
         assert!(s.claim("foot", "one", &HashSet::from([b])).is_none());
+    }
+
+    #[test]
+    fn removed_entry_is_not_claimed() {
+        let mut s = PanelStore::default();
+        let held = HashSet::new();
+        let a = s.add("foot", "t", free(1.0), &held);
+        s.due(true);
+        s.remove(a);
+        assert!(s.due(true), "removal is written");
+        assert!(s.entries().is_empty());
+        assert!(s.claim("foot", "t", &held).is_none());
     }
 
     #[test]

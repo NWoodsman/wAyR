@@ -241,8 +241,10 @@ the state without a splat scene.
 **Saved panels** (the scene file's `[[panel]]`): each window's rostrum, size factor and
 placement (free pose or tile), keyed by app id and the title it opened with. A window
 that opens claims the first unclaimed entry for its app id (same title preferred) and
-goes back where it was; a `[[rule]]` rostrum still wins. Written at most once a second
-and on exit; the 100 most recently used entries are kept. **Reset workspace**
+goes back where it was; a `[[rule]]` rostrum still wins. Closing a window deletes its
+entry, so only the windows open at exit are restored after a restart, and a window opened
+later never takes a closed one's place. Written at most once a second and on exit; the
+100 most recently used entries are kept. **Reset workspace**
 (`Ctrl+Shift+R`): rostrum 1 keeps its pose and layout, rostrums 2–10 are unbound (config
 seeds come back, Waybar drops them), every window moves to rostrum 1 at its default
 size (a free rostrum spreads them as a row would), saved panels are forgotten, and the
