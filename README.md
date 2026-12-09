@@ -20,6 +20,7 @@ scene pass written with [glow](https://github.com/grovesNL/glow).
 - **Waybar works** through `ext-workspace` (one workspace per rostrum) and
   `wlr-foreign-toplevel` (taskbar).
 
+New here? [Typical workflow](#typical-workflow) walks through a first session.
 Design notes are in [`docs/PLAN.md`](docs/PLAN.md), and the development workflow is in
 [`docs/DEV.md`](docs/DEV.md).
 
@@ -331,6 +332,101 @@ to 3D.
 
 ---
 
+## Typical workflow
+
+This walks through a first session with a Gaussian splat of your own.
+
+### 1. Decide where to run it
+
+- **Inside your current Wayland desktop** (sway, Hyprland, GNOME, …): wAyR opens as a
+  window. This is the easiest place to start.
+- **Standalone on a text console** (`Ctrl+Alt+F3`, log in): wAyR takes the whole
+  monitor. `Ctrl+Alt+BackSpace` quits.
+
+The same command works in both; wAyR picks the backend on its own.
+
+### 2. Point wAyR at your splat
+
+`.ply` (3DGS training output) and `.splat` files work. Create
+`~/.config/wayr/config.toml`:
+
+```toml
+[environment.splat]
+path = "~/splats/myscene.ply"
+up = [0.0, -1.0, 0.0]   # COLMAP default; fix later if the scene is tilted
+scale = 1.0             # scene units → meters; fix later
+```
+
+For a quick try without a config file, set `WAYR_SPLAT=~/splats/myscene.ply` instead.
+
+### 3. Launch it
+
+```sh
+nix run github:NWoodsman/wAyR -- --spawn foot
+```
+
+The first run builds for a few minutes. Large splats load in the background, so the
+scene can appear a moment after the window does. If something looks wrong, run with
+`RUST_LOG=info,wayr=debug` and keep the output.
+
+### 4. Get your bearings
+
+- **Click** once to capture the mouse, then **mouse** to look around.
+- **WASD** moves, **E/Q** go up and down, and holding **Shift** goes faster.
+- **Esc** gives the mouse back to your desktop.
+
+### 5. Level and size the scene
+
+Captures come in arbitrary orientations and units, so your scene will probably start
+tilted or the wrong size. The first time it's shown, wAyR creates a scene file for it:
+
+```sh
+sha256sum ~/splats/myscene.ply | cut -c1-16   # → ~/.config/wayr/scenes/<that>.toml
+```
+
+Edit its `[placement]` section with wAyR visible; changes apply as soon as you save:
+
+| Key | What it does |
+|---|---|
+| `up` | The scene's up direction. If the floor is a wall, try `[0,1,0]`, `[0,0,1]` and so on |
+| `scale` | Scene units to meters. A room should feel room-sized, with panels 0.9 m tall |
+| `origin` | A point in scene units, such as the middle of the floor |
+| `position` | Where `origin` lands, in meters (eye height is about 1.6) |
+| `yaw` | Turns the scene around the vertical axis |
+
+The placement keys in `config.toml` only seed this file the first time; after that,
+edit the scene file.
+
+### 6. Open some windows
+
+- **`Alt+\`** opens a terminal, and **`Alt+Enter`** opens the launcher (rofi).
+- **`I`** types into the focused panel. **`Alt+I`** goes back to moving around.
+- **`Alt+Backspace`** closes the panel under the reticle, and its saved place is
+  forgotten.
+
+### 7. Arrange them
+
+- **`Ctrl+L`** cycles the layout: free → tile → row.
+- **`Ctrl+drag`** carries a panel in free mode, or reorders it in row mode.
+- **`Ctrl+wheel`** and **`Ctrl+Shift+wheel`** change a panel's width and height.
+- **`Shift+Alt+wheel`** pushes a panel away or pulls it closer in free mode. In tile and
+  row it grows or shrinks the whole sphere.
+- **`Ctrl+Shift+1`…`0`** saves the current view as a rostrum, and **`Ctrl+1`…`0`** flies
+  back to it.
+- **`Alt+F`** flies onto the focused window and switches to a flat 2D desktop. `Alt+F`
+  again goes back.
+
+### 8. Quit and come back
+
+Quit with `Ctrl+Alt+BackSpace` standalone, or close the window if you're running nested.
+Run the same command again: your rostrums, and the windows that were open when you quit,
+come back where they were.
+
+If the scene is too slow, set `occlude_panels = false` under `[environment.splat]`.
+Splats are the heaviest part of a frame.
+
+---
+
 ## The renderer
 
 ### Overview
@@ -442,8 +538,9 @@ clients that block on a frame callback from stalling.
 
 `Alt+F` flies the camera until the focused panel exactly fills the view, then switches
 to plain 2D (`src/desktop2d.rs`). Only that window is rendered, it gets ordinary desktop
-input, and the 3D pass is skipped. A window larger than the screen is first resized to
-fit and gets its size back when you leave 2D. Pressing `Alt+F` again switches back at the
+input, and the 3D pass is skipped. A window of any other size is resized to fill the
+screen (its panel grows or shrinks during the fly-in) and gets its size back when you
+leave 2D. Pressing `Alt+F` again switches back at the
 same framing and flies the camera back to where it was.
 
 ---
