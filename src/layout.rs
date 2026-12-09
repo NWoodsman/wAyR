@@ -40,10 +40,14 @@ pub struct Placement {
     pub row: Option<u32>,
 }
 
-/// A free panel being carried with `Ctrl+left drag` (Navigate).
+/// A free or row panel being carried with `Ctrl+left drag` (Navigate). A free panel
+/// stays where it is let go; a row panel takes the row slot nearest where it is held
+/// (the others make room) and settles there when let go.
 #[derive(Debug, Clone)]
 pub struct Drag {
     window: Window,
+    /// The rostrum's layout when grabbed; a layout switch ends the drag.
+    layout: LayoutKind,
     /// Distance from the camera to the grabbed point, along the center ray.
     distance: f32,
     /// The grabbed point in panel-local meters from its center (+x right, +y up).
@@ -102,7 +106,7 @@ impl WayrState {
         self.scene_dirty = true;
     }
 
-    /// `Ctrl+left press` in Navigate: grab the free panel under the reticle. It then
+    /// `Ctrl+left press` in Navigate: grab the free or row panel under the reticle. It then
     /// follows the view (see `drag_pose`) until `end_drag`. Returns false if there's
     /// nothing to grab, so the click acts as a plain click.
     pub fn start_drag(&mut self) -> bool {
@@ -116,13 +120,14 @@ impl WayrState {
             return false;
         };
         let kind = self.rostrums.layout(self.rostrum_of(&window));
-        if kind != LayoutKind::Free {
-            tracing::debug!(?kind, "dragging needs the free layout");
+        if kind == LayoutKind::Tile {
+            tracing::debug!(?kind, "dragging needs the free or row layout");
             return false;
         }
-        tracing::debug!(id = ?self.window_id(&window), distance, "drag start");
+        tracing::debug!(id = ?self.window_id(&window), distance, ?kind, "drag start");
         self.drag = Some(Drag {
             window: window.clone(),
+            layout: kind,
             distance,
             grab: Vec2::new(uv.x * g.size_m.0, uv.y * g.size_m.1),
         });
@@ -131,7 +136,8 @@ impl WayrState {
         true
     }
 
-    /// Left button released: the panel stays where it is (its free placement).
+    /// Left button released: a free panel stays where it is (its free placement); a row
+    /// panel tweens into the slot it was holding.
     pub fn end_drag(&mut self) {
         if let Some(drag) = self.drag.take() {
             tracing::debug!(id = ?self.window_id(&drag.window), "drag end");
@@ -179,7 +185,7 @@ impl WayrState {
                 && self.view == crate::scene::ViewMode::Space3D
                 && self.input_mode == crate::scene::InputMode::Navigate
                 && self.pointer_locked
-                && self.rostrums.layout(self.rostrum_of(&drag.window)) == LayoutKind::Free;
+                && self.rostrums.layout(self.rostrum_of(&drag.window)) == drag.layout;
             if !alive {
                 self.end_drag();
             }
@@ -230,7 +236,17 @@ impl WayrState {
                 .collect();
 
             let targets: Vec<Pose> = match kind {
-                LayoutKind::Row => self.row_targets(&windows, &sizes, anchor, spacing),
+                LayoutKind::Row => {
+                    let held = self
+                        .drag
+                        .as_ref()
+                        .filter(|d| windows.iter().any(|(w, _)| *w == d.window))
+                        .map(|d| (d.window.clone(), self.drag_pose(d)));
+                    if let Some((window, pose)) = held {
+                        self.drag_row_rank(&windows, &sizes, anchor, spacing, &window, &pose);
+                    }
+                    self.row_targets(&windows, &sizes, anchor, spacing)
+                }
                 LayoutKind::Tile => self.tile_targets(&windows, &sizes, &shown, &ray, anchor),
                 // Placed one by one below; after a reset, spread out as a row would be.
                 LayoutKind::Free if windows.iter().any(|(w, _)| self.replace.contains(w)) => {
@@ -243,7 +259,7 @@ impl WayrState {
                 let dragged = self
                     .drag
                     .as_ref()
-                    .filter(|d| d.window == window && kind == LayoutKind::Free)
+                    .filter(|d| d.window == window && kind != LayoutKind::Tile)
                     .map(|d| self.drag_pose(d));
                 let target = match kind {
                     LayoutKind::Free if dragged.is_some() => {
@@ -251,6 +267,8 @@ impl WayrState {
                         self.set_free(&window, p);
                         p
                     }
+                    // Held over the row: its slot is kept free for it (see `drag_row_rank`).
+                    LayoutKind::Row if dragged.is_some() => dragged.unwrap(),
                     LayoutKind::Free if self.replace.contains(&window) => {
                         self.set_free(&window, targets[i]);
                         targets[i]
@@ -412,6 +430,18 @@ impl WayrState {
         anchor: rostrum::Pose,
         spacing: geo::Spacing,
     ) -> Vec<Pose> {
+        let ranks = self.row_ranks(windows);
+        row_poses(&ranks, sizes, anchor, spacing)
+    }
+
+    /// Each window's row rank; windows without one get the next ranks, in order.
+    fn row_ranks(
+        &mut self,
+        windows: &[(
+            Window,
+            smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        )],
+    ) -> Vec<u32> {
         let mut next = windows
             .iter()
             .filter_map(|(w, _)| self.placements.get(w).and_then(|p| p.row))
@@ -425,13 +455,34 @@ impl WayrState {
                 next - 1
             }));
         }
-        let mut order: Vec<usize> = (0..windows.len()).collect();
-        order.sort_by_key(|&i| ranks[i]); // stable: equal ranks keep the opening order
-        let sorted: Vec<(f32, f32)> = order.iter().map(|&i| sizes[i]).collect();
-        let poses = geo::row_layout(&sorted, anchor.position, anchor.yaw, spacing);
-        let mut by_window: Vec<(usize, Pose)> = order.into_iter().zip(poses).collect();
-        by_window.sort_by_key(|(i, _)| *i);
-        by_window.into_iter().map(|(_, p)| p).collect()
+        ranks
+    }
+
+    /// Row drag: move the held window to the slot whose direction from the rostrum point
+    /// is nearest the panel's, and renumber the row's ranks 0.. in the new order.
+    fn drag_row_rank(
+        &mut self,
+        windows: &[(
+            Window,
+            smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        )],
+        sizes: &[(f32, f32)],
+        anchor: rostrum::Pose,
+        spacing: geo::Spacing,
+        held: &Window,
+        pose: &Pose,
+    ) {
+        let ranks = self.row_ranks(windows);
+        let Some(d) = windows.iter().position(|(w, _)| w == held) else {
+            return;
+        };
+        let mut others: Vec<usize> = (0..windows.len()).filter(|&i| i != d).collect();
+        others.sort_by_key(|&i| ranks[i]);
+        let best = nearest_row_slot(&others, d, sizes, anchor, spacing, pose.position);
+        others.insert(best, d);
+        for (rank, i) in others.into_iter().enumerate() {
+            self.placements.entry(windows[i].0.clone()).or_default().row = Some(rank as u32);
+        }
     }
 
     /// The size (meters) to show this frame: the target, or a tween toward it.
@@ -571,6 +622,48 @@ impl WayrState {
     }
 }
 
+/// Row poses for windows with these ranks (lowest first; equal ranks keep the order
+/// given), returned in the windows' order.
+fn row_poses(
+    ranks: &[u32],
+    sizes: &[(f32, f32)],
+    anchor: rostrum::Pose,
+    spacing: geo::Spacing,
+) -> Vec<Pose> {
+    let mut order: Vec<usize> = (0..ranks.len()).collect();
+    order.sort_by_key(|&i| ranks[i]); // stable
+    let sorted: Vec<(f32, f32)> = order.iter().map(|&i| sizes[i]).collect();
+    let poses = geo::row_layout(&sorted, anchor.position, anchor.yaw, spacing);
+    let mut by_window: Vec<(usize, Pose)> = order.into_iter().zip(poses).collect();
+    by_window.sort_by_key(|(i, _)| *i);
+    by_window.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Where in `others` (window indices in row order) window `d` goes so its slot's
+/// direction from the rostrum point is nearest that of `held` (a world position).
+fn nearest_row_slot(
+    others: &[usize],
+    d: usize,
+    sizes: &[(f32, f32)],
+    anchor: rostrum::Pose,
+    spacing: geo::Spacing,
+    held: Vec3,
+) -> usize {
+    let aim = (held - anchor.position).normalize_or(Vec3::NEG_Z);
+    let closeness = |k: usize| {
+        let mut order = others.to_vec();
+        order.insert(k, d);
+        let sorted: Vec<(f32, f32)> = order.iter().map(|&i| sizes[i]).collect();
+        let slot = geo::row_layout(&sorted, anchor.position, anchor.yaw, spacing)[k];
+        (slot.position - anchor.position)
+            .normalize_or(Vec3::NEG_Z)
+            .dot(aim)
+    };
+    (0..=others.len())
+        .max_by(|&a, &b| closeness(a).total_cmp(&closeness(b)))
+        .unwrap_or(0)
+}
+
 /// Direction from `center` to where `ray` crosses the tile sphere (the camera may have
 /// walked off the rostrum point); the ray's own direction if it misses.
 fn ray_on_sphere(ray: &Ray, center: Vec3, radius: f32) -> Vec3 {
@@ -586,4 +679,52 @@ fn ray_on_sphere(ray: &Ray, center: Vec3, radius: f32) -> Vec3 {
         return ray.dir;
     }
     (ray.origin + ray.dir * t - center).normalize_or(ray.dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn anchor() -> rostrum::Pose {
+        rostrum::Pose {
+            position: Vec3::new(0.0, 1.6, 0.0),
+            yaw: 0.0,
+            pitch: 0.0,
+        }
+    }
+
+    const SIZES: [(f32, f32); 3] = [(0.6, 0.4), (0.3, 0.5), (0.8, 0.45)];
+
+    /// Ranks set the order along the row; the poses come back in the windows' order.
+    #[test]
+    fn row_poses_follow_ranks() {
+        let s = geo::Spacing::default();
+        let by_rank = row_poses(&[2, 0, 1], &SIZES, anchor(), s);
+        let sorted = [SIZES[1], SIZES[2], SIZES[0]];
+        let plain = geo::row_layout(&sorted, anchor().position, 0.0, s);
+        for (window, slot) in [(1, 0), (2, 1), (0, 2)] {
+            assert!(geo::same_pose(&by_rank[window], &plain[slot]));
+        }
+        // Equal ranks keep the given order.
+        let tied = row_poses(&[0, 0, 0], &SIZES, anchor(), s);
+        let plain = geo::row_layout(&SIZES, anchor().position, 0.0, s);
+        assert!((0..3).all(|i| geo::same_pose(&tied[i], &plain[i])));
+    }
+
+    /// A panel held over a slot of the row takes that slot, also when carried closer
+    /// to the camera than the row.
+    #[test]
+    fn held_panel_takes_the_nearest_slot() {
+        let s = geo::Spacing::default();
+        let others = [1, 2];
+        for k in 0..=others.len() {
+            let mut order = others.to_vec();
+            order.insert(k, 0);
+            let sorted: Vec<(f32, f32)> = order.iter().map(|&i| SIZES[i]).collect();
+            let slot = geo::row_layout(&sorted, anchor().position, 0.0, s)[k];
+            let held = anchor().position + (slot.position - anchor().position) * 0.6;
+            let got = nearest_row_slot(&others, 0, &SIZES, anchor(), s, held);
+            assert_eq!(got, k, "held over slot {k}");
+        }
+    }
 }

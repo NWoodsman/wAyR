@@ -116,7 +116,7 @@ pub struct WayrState {
     pub replace: HashSet<Window>,
     /// Fractional wheel notches not yet applied to a panel size.
     pub wheel_accum: f64,
-    /// The free panel being carried with Ctrl+left drag.
+    /// The free or row panel being carried with Ctrl+left drag.
     pub drag: Option<crate::layout::Drag>,
     /// Panels outside the view: suspended, left the output, watchdog-only frame callbacks.
     pub hidden: HashSet<Window>,
