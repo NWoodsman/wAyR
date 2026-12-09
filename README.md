@@ -249,17 +249,68 @@ A scene shown for the first time gets a new file, with its placement seeded from
 `no-scene.toml`. Rostrums and panels from older versions (`~/.local/state/wayr/`) move
 into the first scene file automatically.
 
-### Default keys
+### Keyboard and mouse
 
-| State | Keys |
+wAyR has three input states. **Navigate** (3D, the default) moves the camera and
+arranges panels; keys never reach apps. **Insert** (3D) sends the keyboard to the
+focused panel. **2D** is an ordinary flat desktop. The 32-pixel top-left corner of the
+screen is a hot corner that always belongs to wAyR.
+
+**Navigate: moving and looking**
+
+| Shortcut | Action |
 |---|---|
-| Navigate | `W A S D` / arrows to move, `Q E` down/up, `Shift` fast, mouse to look. Click focuses the aimed panel. `I` Insert, `Esc` release the pointer, `Alt+F` 2D, `Ctrl+N` fly to rostrum N, `Ctrl+Shift+N` bind rostrum N to the current view, `Ctrl+L` cycle the layout, `Tab` / `Shift+Tab` face and focus the next / previous panel on this rostrum, `Alt+\` terminal, `Alt+Enter` launcher, `Alt+BackSpace` close, `Ctrl+Shift+R` reset the workspace |
-| Navigate, wheel | `Ctrl+wheel` panel width, `Ctrl+Shift+wheel` panel height, `Shift+Alt+wheel` push/pull the panel |
-| Insert | Keys go to the app. `Alt+I`, or a double click in the top-left hot corner, returns to Navigate. `Alt+F` 2D, `Alt+Tab` / `Alt+Shift+Tab` next / previous panel |
-| 2D | Ordinary desktop input. `Alt+F` returns to 3D, `Alt+Tab` / `Alt+Shift+Tab` show the next / previous window |
+| `W` `A` `S` `D` or arrow keys | Move forward, left, back, right |
+| `E` / `Q` | Move up / down |
+| `Shift` (held) | Move faster |
+| Mouse | Look around (once the pointer is captured) |
+| Click | First click: capture the pointer. After that: focus the panel under the reticle |
+| `Esc` | Release the pointer and the keyboard to the host (click to capture again) |
 
-You can rebind all of these under `[bindings.*]` in the config. Every action has a
-key, so wAyR can be used without a mouse.
+**Navigate: panels and rostrums**
+
+| Shortcut | Action |
+|---|---|
+| `I` | Enter Insert on the focused panel |
+| `Tab` / `Shift+Tab` | Turn to and focus the next / previous panel on this rostrum |
+| `Ctrl+1` … `Ctrl+0` | Fly to rostrum 1–10 |
+| `Ctrl+Shift+1` … `Ctrl+Shift+0` | Bind rostrum 1–10 to the current view |
+| `Ctrl+L` | Cycle this rostrum's layout: free → tile → row. Each layout remembers where it put each panel, so cycling back returns them there |
+| `Ctrl+drag` | Free: carry the panel under the reticle with your view; it stays where you let go. Row: move the panel along the row; the others make room, and the new order is saved |
+| `Ctrl+wheel` | Panel width (scroll up to grow) |
+| `Ctrl+Shift+wheel` | Panel height (scroll up to grow) |
+| `Shift+Alt+wheel` | Free: push the panel away or pull it closer. Tile and row: grow or shrink the whole rostrum's sphere, so all its panels move straight out or in (tiles stop before they'd overlap). Scroll up to pull in |
+| `Alt+\` | Open a terminal |
+| `Alt+Enter` | Open the launcher |
+| `Alt+Backspace` | Close the panel under the reticle |
+| `Alt+F` | Switch to 2D |
+| `Ctrl+Shift+R` | Reset the workspace: keep rostrum 1, unbind the others, gather every window at rostrum 1 |
+
+The wheel shortcuts act on the panel under the reticle, or the focused panel if there
+isn't one.
+
+**Insert**
+
+| Shortcut | Action |
+|---|---|
+| Keys, mouse on the panel | Go to the app |
+| `Alt+I` | Back to Navigate |
+| Double click in the hot corner or off the panel | Back to Navigate |
+| `Alt+Tab` / `Alt+Shift+Tab` | Next / previous panel |
+| `Alt+F` | Switch to 2D |
+
+**2D**
+
+| Shortcut | Action |
+|---|---|
+| Keys and mouse | Go to the window, as on any desktop |
+| `Alt+Tab` / `Alt+Shift+Tab` | Show the next / previous window (any rostrum) |
+| `Alt+F` | Back to 3D |
+| Double click in the hot corner | Back to 3D |
+
+You can rebind the keys under `[bindings.*]` in the config; the mouse gestures (click,
+`Ctrl+drag` and the wheel combos) are fixed. Every bindable action has a key, so wAyR
+can be used without a mouse; only carrying, resizing and pushing panels need one.
 
 If camera motion makes you uncomfortable, set `reduced_motion = true` under `[camera]`:
 rostrum flights, the 2D handoff and layout reflows then happen instantly. `Alt+F` then
